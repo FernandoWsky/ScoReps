@@ -2,6 +2,10 @@ firebase.initializeApp(firebaseConfig);
 const auth=firebase.auth(),db=firebase.firestore();
 db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
 const $=s=>document.querySelector(s),app=$('#app');
+const APP_VERSION='21';
+const setT=t=>{document.title=t?t+' · ScoReps':'ScoReps';};
+let installEvt=null;
+const syncInstall=()=>{const b=document.querySelector('#instalar');if(b)b.hidden=!installEvt;};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 const fmtD=s=>Math.floor(s/60)+':'+(s%60).toFixed(1).padStart(4,'0');
@@ -51,7 +55,7 @@ const vib=p=>{if(pref.v&&navigator.vibrate)navigator.vibrate(p);};
 const fpHTML=(mod)=>`<div class="fp${mod?' '+mod:''}"${mod==='banner'?' data-size="banner"':''}><img class="av lg" alt="" hidden><label class="file"><span>${mod==='banner'?'Elegir banner':'Elegir foto'}</span><input type="file" accept="image/*"></label><button type="button" class="sec qf" hidden>Quitar ${mod==='banner'?'banner':'foto'}</button></div>`;
 const fpSet=(c,v)=>{const bn=c.dataset.size==='banner';c.dataset.v=v||'';const i=c.querySelector('img'),l=c.querySelector('label'),b=c.querySelector('.qf');i.hidden=!v;if(v)i.src=v;l.classList.toggle('ok',!!v);l.querySelector('span').textContent=v?(bn?'Banner listo · tocar para cambiar':'Foto lista · tocar para cambiar'):(bn?'Elegir banner':'Elegir foto');b.hidden=!v;if(!v)c.querySelector('input').value='';};
 const domColor=src=>new Promise(ok=>{const i=new Image();i.onload=()=>{try{const c=document.createElement('canvas');c.width=c.height=24;const x=c.getContext('2d');x.drawImage(i,0,0,24,24);const d=x.getImageData(0,0,24,24).data;let r=0,g=0,b=0,n=0;for(let k=0;k<d.length;k+=4){const mx=Math.max(d[k],d[k+1],d[k+2]),mn=Math.min(d[k],d[k+1],d[k+2]),w=1+(mx-mn)/32;r+=d[k]*w;g+=d[k+1]*w;b+=d[k+2]*w;n+=w;}ok([r/n,g/n,b/n]);}catch(e){ok(null);}};i.onerror=()=>ok(null);i.src=src;});
-const heroBg=async(el,src)=>{if(!el||!src)return;const c=await domColor(src);if(!c)return;const [r,g,b]=c.map(v=>Math.round(v*.55));el.style.background=`linear-gradient(135deg,rgb(${r},${g},${b}) 0%,#0f1114 100%)`;};
+const heroBg=async(el,src)=>{if(!el||!src)return;const c=await domColor(src);if(!c)return;const l=Math.round((c[0]+c[1]+c[2])/3*.5);el.style.background=`linear-gradient(135deg,rgb(${l},${l},${l}) 0%,#0b0b0a 100%)`;};
 const calc=(D,sel,cat,blk)=>{
   const A=id=>D.a.find(a=>a.id===id)||{},cc=id=>A(id).cat||'Sin categoría';
   const ps=sel==='total'?D.p:D.p.filter(p=>p.id===sel),m={},todo=blk==='all'||sel==='total';
@@ -328,7 +332,8 @@ const nav=()=>{const h=location.hash||'#/',L=[];
     if(user&&evRole())L.push([evHash('juez'),'timer','Juzgar']);
     if(user&&isEvAdmin())L.push([evHash('admin'),'sliders','Admin']);}
   if(user)L.push(['#/eventos','calendar','Eventos'],['#/organizaciones','building','Organizaciones'],['#/competencias','trophy','Competencias'],['#/perfil','user','Perfil'],['#','out','Salir','out']);else L.push(['#/','trophy','Competencias'],['#/login','in','Entrar']);
-  return `<header><a href="${EV?evHash('ranking'):'#/'}" class="br">Jueceo</a><nav>${L.map(x=>`<a href="${x[0]}"${x[3]?' id="out"':''}${x[0]===h?' class="on"':''}>${ic(x[1])}<span>${x[2]}</span></a>`).join('')}</nav></header>`;};
+  return `<header><a href="${EV?evHash('ranking'):'#/'}" class="br" aria-label="ScoReps"><img src="brand-wordmark-white.png?v=21" alt="ScoReps"></a><nav>${L.map(x=>`<a href="${x[0]}"${x[3]?' id="out"':''}${x[0]===h?' class="on"':''}>${ic(x[1])}<span>${x[2]}</span></a>`).join('')}</nav></header>`;};
+const pie=()=>`<footer class="pie"><a href="#/privacidad">Privacidad</a><a href="#/terminos">Términos</a><a href="#/soporte">Soporte</a><span class="ver">ScoReps v${APP_VERSION}</span></footer>`;
 const li=(t,s,c,id,ed)=>`<li><span>${esc(t)}<small>${esc(s)}</small></span><span>${ed?`<button class="del" style="color:var(--ink)" data-ed="${id}">Editar</button>`:''}<button class="del" data-c="${c}" data-id="${id}">Borrar</button></span></li>`;
 document.addEventListener('change',e=>{const t=e.target;if(t.type!=='file')return;const c=t.closest('.fp'),f=t.files[0];if(!c||!f)return;(c.dataset.size==='banner'?bannerFoto:foto)(f).then(v=>fpSet(c,v)).catch(()=>toast('No pude leer la imagen','err'));});
 document.addEventListener('click',async e=>{
@@ -361,6 +366,7 @@ addEventListener('hashchange',route);
 function route(){
   unsub.forEach(f=>f());unsub=[];
   document.querySelectorAll('.modal').forEach(m=>m.remove());document.body.classList.remove('modal-open');
+  setT('');
   const h=location.hash||'#/',m=h.match(/^#\/e\/([^\/]+)(?:\/(.*))?$/),mo=h.match(/^#\/o\/([^\/]+)/);
   ORG='';
   if(m){EV=decodeURIComponent(m[1]);const r=m[2]||'ranking';
@@ -377,16 +383,21 @@ function route(){
   if(h==='#/login')return user?eventos():login();
   if(h==='#/registro')return user?eventos():registro();
   if(h==='#/competencias')return landing();
+  if(h==='#/privacidad')return legal('privacidad');
+  if(h==='#/terminos')return legal('terminos');
+  if(h==='#/soporte')return soporte();
   if(h==='#/perfil')return user?perfil():login();
   if(!user)return landing();
   return eventos();
 }
 function landing(){
+  setT('Competencias');
   app.innerHTML=nav()+`<div class="wrap">
-    <div class="hero"><div><h2>Competencias</h2><p class="sub">Rankings públicos de las competencias activas.</p></div></div>
+    <div class="hero brandhero"><img class="heroLogo" src="logo-ink.png?v=21" alt="ScoReps"><p class="brandline">Sports competition management &amp; performance</p><p class="sub">Competencias, jueceo y ranking en vivo.</p></div>
     <div class="search"><input id="q" type="search" placeholder="Buscar competencia u organización" autocomplete="off" aria-label="Buscar competencia"></div>
     <div id="pl" class="plist"><p class="sub">Cargando competencias…</p></div>
     ${user?'<p class="sub plfoot"><a href="#/eventos">← Volver a mis eventos</a></p>':'<p class="sub plfoot">¿Organizas una competencia? <a href="#/login"><b>Entra</b></a> o <a href="#/registro"><b>crea tu cuenta</b></a>.</p>'}
+    ${pie()}
   </div>`;
   const box=$('#pl'),norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
   let all=[];
@@ -417,9 +428,119 @@ function landing(){
   cargar();
 }
 function noAcceso(){app.innerHTML=nav()+`<div class="wrap"><h2>Sin acceso</h2><p class="sub">Tu cuenta no tiene permiso para esta sección del evento.</p></div>`;}
+
+// ---------- Páginas legales y soporte ----------
+const LEGAL={
+  privacidad:{t:'Política de Privacidad',b:`
+    <p class="sub">Última actualización: 12 de diciembre de 2026.</p>
+    <p>ScoReps es una aplicación para organizar competencias, registrar resultados y publicar rankings. Esta política explica qué datos usamos y cómo puedes solicitar su eliminación.</p>
+    <h3>Datos que guardamos</h3>
+    <ul>
+      <li>Cuenta: nombre, correo y método de acceso (correo/contraseña o Google).</li>
+      <li>Organización y eventos: nombre, sede, descripción, logo, banner y correos de administradores y jueces.</li>
+      <li>Competencia: atletas, categorías, rutinas, resultados, tiempos, repeticiones, fotos y nombres de jueces.</li>
+      <li>Preferencias del dispositivo: vibración, sonido y animaciones, guardadas en tu navegador.</li>
+    </ul>
+    <p>No pedimos datos de tarjetas ni guardamos contraseñas en texto plano: la autenticación la maneja Firebase Authentication.</p>
+    <h3>Para qué los usamos</h3>
+    <ul>
+      <li>Permitir el acceso a organizadores y jueces.</li>
+      <li>Operar el evento, calcular el ranking y mostrar resultados públicos.</li>
+      <li>Responder dudas, recuperar accesos y proteger la cuenta.</li>
+    </ul>
+    <h3>Dónde se guardan</h3>
+    <p>En Google Firebase (Authentication y Cloud Firestore), con acceso limitado por reglas de seguridad. No vendemos datos ni los usamos para publicidad.</p>
+    <h3>Qué se publica</h3>
+    <p>El ranking público muestra nombre del evento, organización, logo, banner, nombres de atletas y resultados. No muestra correos ni datos de pago.</p>
+    <h3>Conservación y eliminación</h3>
+    <p>Conservamos los datos mientras la cuenta o el evento estén activos. Para eliminar tu cuenta o tus datos escribe a <b>${ADMIN_EMAIL}</b> o por WhatsApp al <b>${PAGO.whatsapp}</b> e indica el correo de tu cuenta. Podemos conservar resultados históricos sin datos de contacto para no romper rankings, salvo que pidas eliminarlos también.</p>
+    <h3>Menores de edad</h3>
+    <p>Los organizadores deben contar con autorización de padres o tutores para registrar datos o fotos de menores de edad.</p>
+    <h3>Derechos y cambios</h3>
+    <p>Puedes pedir acceso, corrección, eliminación u oposición escribiendo a <b>${ADMIN_EMAIL}</b>. Actualizaremos esta política cuando cambie el servicio y publicaremos la fecha.</p>
+    <p class="sub">Este documento es una base operativa y no sustituye asesoría legal profesional.</p>
+  `},
+  terminos:{t:'Términos de uso',b:`
+    <p class="sub">Última actualización: 12 de diciembre de 2026.</p>
+    <p>Al usar ScoReps aceptas estos términos. Si no estás de acuerdo, no uses la aplicación.</p>
+    <h3>Qué es ScoReps</h3>
+    <p>Es una herramienta para organizar competencias, capturar repeticiones y tiempos, calcular rankings y compartir resultados. No organiza el evento ni sustituye el criterio de los jueces.</p>
+    <h3>Cuenta y seguridad</h3>
+    <ul>
+      <li>Debes dar datos correctos y mantener tu contraseña segura.</li>
+      <li>No compartas tu cuenta; cada juez debe entrar con la suya.</li>
+      <li>Puedes reportar accesos o cargos que no reconozcas.</li>
+    </ul>
+    <h3>Responsabilidad del organizador</h3>
+    <ul>
+      <li>El organizador responde por la información de su evento y de sus atletas.</li>
+      <li>Debe contar con autorización para usar nombres, fotos y datos de los participantes, especialmente de menores.</li>
+      <li>No se permite publicar contenido ilegal, ofensivo o que infrinja derechos de terceros.</li>
+    </ul>
+    <h3>Pagos y activación</h3>
+    <p>El pago del evento es manual. El evento se activa cuando el administrador confirma el pago. El precio y los datos de transferencia se muestran en la pantalla de activación. Cualquier devolución o ajuste se acuerda directamente con el responsable del proyecto.</p>
+    <h3>Disponibilidad</h3>
+    <p>Buscamos que el servicio esté disponible, pero puede haber mantenimiento, fallos de internet o interrupciones de Firebase. Guarda respaldos de la información importante.</p>
+    <h3>Uso aceptable</h3>
+    <p>No intentes acceder a datos de otros, romper la seguridad, automatizar abusivamente el servicio ni usarlo para spam o actividades ilegales.</p>
+    <h3>Contenido y propiedad</h3>
+    <p>La aplicación y su diseño pertenecen a ScoReps. Los datos, fotos y resultados de cada evento pertenecen a su organizador, que autoriza su publicación en el ranking cuando usa la app.</p>
+    <h3>Límites de responsabilidad</h3>
+    <p>ScoReps no responde por lesiones, decisiones deportivas, errores de captura de los jueces ni por la pérdida de información causada por fallos externos. El organizador debe verificar los resultados antes de premiar.</p>
+    <h3>Cambios y contacto</h3>
+    <p>Podemos actualizar estos términos; la fecha de arriba indica la última versión. Dudas o solicitudes: <b>${ADMIN_EMAIL}</b> o WhatsApp <b>${PAGO.whatsapp}</b>.</p>
+    <p class="sub">Este documento es una base operativa y no sustituye asesoría legal profesional.</p>
+  `}
+};
+function legal(k){
+  EV='';const p=LEGAL[k]||LEGAL.privacidad;setT(p.t);
+  app.innerHTML=nav()+`<div class="wrap legal"><h2>${p.t}</h2>${p.b}${pie()}</div>`;
+}
+function soporte(){
+  EV='';setT('Soporte');
+  const mail='mailto:'+ADMIN_EMAIL+'?subject='+encodeURIComponent('Soporte ScoReps')+'&body='+encodeURIComponent('Cuenta: \nEvento: \nDispositivo/navegador: \nQué pasó: \n');
+  const wa='https://wa.me/'+PAGO.whatsapp+'?text='+encodeURIComponent('Hola, necesito soporte con ScoReps.\nCuenta: \nEvento: \nQué pasó: ');
+  const del='mailto:'+ADMIN_EMAIL+'?subject='+encodeURIComponent('Eliminar mi cuenta de ScoReps')+'&body='+encodeURIComponent('Quiero eliminar mi cuenta y mis datos.\nCorreo de la cuenta: \nEventos u organizaciones que administro: \n');
+  app.innerHTML=nav()+`<div class="wrap"><h2>Soporte</h2>
+    <p class="sub">Escríbenos con el correo de tu cuenta, el nombre del evento y una captura si es posible. Así podemos ayudarte más rápido.</p>
+    <div class="desc"><b>Contacto</b><p>Correo: <b>${ADMIN_EMAIL}</b><br>WhatsApp: <b>${PAGO.whatsapp}</b></p></div>
+    <div class="soplinks"><a class="btnlink" href="${mail}">Escribir por correo</a><a class="btnlink sec" href="${wa}" target="_blank" rel="noopener">Abrir WhatsApp</a></div>
+    <h3 class="gt">Instalar en el teléfono</h3>
+    <p class="sub">Instalada se abre como una app, sin barra del navegador, y carga más rápido.</p>
+    <div class="soplinks"><button id="instalar" class="sec" hidden>${ic('download')}Instalar ScoReps</button></div>
+    <p class="sub" id="instmsg" hidden></p>
+    <ul class="plainlist">
+      <li><b>Android/Chrome:</b> menú ⋮ → Instalar aplicación (o Agregar a pantalla principal).</li>
+      <li><b>iPhone/Safari:</b> Compartir → Agregar a pantalla de inicio.</li>
+    </ul>
+    <h3 class="gt">Antes de escribir</h3>
+    <ul class="plainlist">
+      <li>El correo con el que entras a ScoReps.</li>
+      <li>El nombre exacto del evento.</li>
+      <li>El teléfono o navegador que estás usando.</li>
+      <li>Qué esperabas que pasara y qué pasó.</li>
+    </ul>
+    <h3 class="gt">Problemas comunes</h3>
+    <div class="desc"><b>No veo mi evento</b><p>Confirma que entraste con el correo correcto y que el evento está pagado y activo. Si eres juez, pide al organizador el enlace actualizado.</p></div>
+    <div class="desc"><b>No puedo unirme como juez</b><p>El organizador debe activar “En vivo” y compartir el enlace de invitación. Si el enlace ya se cerró, pídele uno nuevo.</p></div>
+    <div class="desc"><b>El ranking no cambia</b><p>Revisa tu conexión. Los conteos se guardan en el teléfono y se envían al volver la señal; el ranking puede tardar unos segundos.</p></div>
+    <div class="desc"><b>Pagos y activación</b><p>Los pagos son manuales. Envía tu comprobante por WhatsApp y el evento se activa al confirmarlo.</p></div>
+    <h3 class="gt">Eliminar mi cuenta</h3>
+    <p class="sub">Puedes pedir la eliminación de tu cuenta y tus datos. Indica el correo de la cuenta y los eventos u organizaciones que administras. Algunos resultados históricos pueden conservarse sin datos de contacto para no romper rankings; dilo si también quieres eliminarlos.</p>
+    <a class="btnlink sec" href="${del}">Solicitar eliminación por correo</a>
+    <p class="sub" style="margin-top:16px">También puedes leer la <a href="#/privacidad"><b>Política de Privacidad</b></a> y los <a href="#/terminos"><b>Términos de uso</b></a>.</p>
+    ${pie()}</div>`;
+  const ib=$('#instalar');
+  if(ib){
+    const instalada=!!(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches);
+    ib.hidden=instalada||!installEvt;
+    if(instalada){const m=$('#instmsg');m.hidden=false;m.textContent='ScoReps ya está instalada en este teléfono.';}
+    ib.onclick=async()=>{if(!installEvt)return;try{installEvt.prompt();await installEvt.userChoice;}catch(e){}installEvt=null;ib.hidden=true;};
+  }
+}
 const respaldar=async()=>{const o={fecha:new Date().toISOString()};
   try{for(const c of ['organizaciones','eventos','eventos_publicos','atletas','pruebas','resultados','jueces'])o[c]=(await db.collection(c).get()).docs.map(d=>({id:d.id,...d.data()}));}catch(e){return toast('No se pudo leer todo. Revisa tu conexión.','err');}
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:'application/json'}));a.download='respaldo-jueceo-'+o.fecha.slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove();toast('Respaldo descargado');};
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:'application/json'}));a.download='respaldo-scoreps-'+o.fecha.slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove();toast('Respaldo descargado');};
 const reparaPublicos=async()=>{
   if(!isSuper())return;
   if(!(await ask('Voy a preparar el ranking público de todos los eventos y a quitar los correos guardados en los perfiles de jueces. ¿Continuar?',{title:'Preparar datos públicos',ok:'Preparar'})))return;
@@ -591,7 +712,7 @@ function unirse(){
     if(e.juezLink!==true){ui().innerHTML=`<h2>${nombre}</h2><p class="sub">El organizador aún no abrió el registro de jueces para este evento. Pídele el enlace bueno.</p>`;return;}
     const soy=MIS.some(x=>x.id===EV);
     ui().innerHTML=`<h2>${nombre}</h2>
-      <div class="desc"><b>Invitación para jueces</b><p>Al unirte podrás capturar repeticiones y tiempos de los atletas. Entrarás con tu cuenta de Jueceo.</p></div>
+      <div class="desc"><b>Invitación para jueces</b><p>Al unirte podrás capturar repeticiones y tiempos de los atletas. Entrarás con tu cuenta de ScoReps.</p></div>
       ${soy?'<p class="sub">Ya estás asignado a este evento.</p><button id="uj">Ir a juzgar</button>':'<button id="uj">Unirme como juez</button>'}
       <p class="sub"><a href="#/e/${EV}/ranking">Ver ranking público</a></p>`;
     const b=$('#uj');
@@ -649,21 +770,22 @@ const GIC='<svg class="gicon" viewBox="0 0 48 48" aria-hidden="true"><path fill=
 function login(){
   const pend=(()=>{try{return sessionStorage.getItem('jcnext')?'<p class="sub">Al entrar volverás a la invitación del evento.</p>':'';}catch(e){return'';}})();
   let rec='';try{rec=sessionStorage.getItem('jcerr')||'';sessionStorage.removeItem('jcerr');}catch(e){}
-  app.innerHTML=nav()+`<div class="wrap"><h2>Entrar</h2>${pend}<input id="em" type="email" placeholder="Correo" autocomplete="username"><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password"><button id="go">Entrar</button><p class="sub"><a href="#" id="olv">Olvidé mi contraseña</a></p><p class="err" id="er">${esc(rec)}</p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Continuar con Google</button><p class="sub">¿No tienes cuenta? <a href="#/registro"><b>Crear cuenta</b></a></p></div>`;
+  app.innerHTML=nav()+`<div class="wrap"><img class="authlogo" src="logo-ink.png?v=21" alt="ScoReps"><h2>Entrar</h2>${pend}<input id="em" type="email" placeholder="Correo" autocomplete="username"><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password"><button id="go">Entrar</button><p class="sub"><a href="#" id="olv">Olvidé mi contraseña</a></p><p class="err" id="er">${esc(rec)}</p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Continuar con Google</button><p class="sub">¿No tienes cuenta? <a href="#/registro"><b>Crear cuenta</b></a></p></div>`;
   $('#gg').onclick=()=>googleEntrar('#er');
   $('#go').onclick=()=>auth.signInWithEmailAndPassword($('#em').value.trim().toLowerCase(),$('#pw').value).catch(e=>$('#er').textContent=errAuth(e));
   $('#olv').onclick=async e=>{e.preventDefault();const em=($('#em').value||'').trim().toLowerCase();if(!em)return $('#er').textContent='Escribe tu correo arriba y vuelve a tocar.';try{await auth.sendPasswordResetEmail(em);$('#er').textContent='Te envié un correo para cambiar tu contraseña.';}catch(x){$('#er').textContent=errAuth(x);}};
 }
 function registro(){
   const pend=(()=>{try{return sessionStorage.getItem('jcnext')?'<p class="sub">Al crear tu cuenta volverás a la invitación del evento.</p>':'';}catch(e){return'';}})();
-  app.innerHTML=nav()+`<div class="wrap"><h2>Crear cuenta</h2><p class="sub">Para organizadores y jueces. Con Google entras ya verificado; con correo te enviaremos un enlace de verificación.</p>${pend}<input id="rn" placeholder="Tu nombre" autocomplete="name"><input id="re" type="email" placeholder="Correo" autocomplete="email"><input id="rp" type="password" placeholder="Contraseña (mínimo 6)" autocomplete="new-password"><input id="rp2" type="password" placeholder="Repite la contraseña" autocomplete="new-password"><button id="rg">Crear cuenta</button><p class="err" id="rer"></p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Crear cuenta con Google</button><p class="sub">¿Ya tienes cuenta? <a href="#/login"><b>Entrar</b></a></p></div>`;
-  $('#gg').onclick=()=>googleEntrar('#rer');
+  app.innerHTML=nav()+`<div class="wrap"><img class="authlogo" src="logo-ink.png?v=21" alt="ScoReps"><h2>Crear cuenta</h2><p class="sub">Para organizadores y jueces. Con Google entras ya verificado; con correo te enviaremos un enlace de verificación.</p>${pend}<input id="rn" placeholder="Tu nombre" autocomplete="name"><input id="re" type="email" placeholder="Correo" autocomplete="email"><input id="rp" type="password" placeholder="Contraseña (mínimo 6)" autocomplete="new-password"><input id="rp2" type="password" placeholder="Repite la contraseña" autocomplete="new-password"><label class="chk"><input type="checkbox" id="rok"> Acepto los <a href="#/terminos" target="_blank" rel="noopener">Términos de uso</a> y la <a href="#/privacidad" target="_blank" rel="noopener">Política de Privacidad</a>.</label><button id="rg">Crear cuenta</button><p class="err" id="rer"></p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Crear cuenta con Google</button><p class="sub">¿Ya tienes cuenta? <a href="#/login"><b>Entrar</b></a></p></div>`;
+  $('#gg').onclick=()=>{if(!$('#rok').checked)return $('#rer').textContent='Marca que aceptas los términos y la privacidad.';googleEntrar('#rer');};
   $('#rg').onclick=async()=>{
     const n=$('#rn').value.trim(),em=$('#re').value.trim().toLowerCase(),p=$('#rp').value,p2=$('#rp2').value,er=$('#rer');
     if(!n)return er.textContent='Escribe tu nombre.';
     if(!em)return er.textContent='Escribe tu correo.';
     if(p.length<6)return er.textContent='La contraseña necesita al menos 6 caracteres.';
     if(p!==p2)return er.textContent='Las contraseñas no coinciden.';
+    if(!$('#rok').checked)return er.textContent='Marca que aceptas los términos y la privacidad.';
     er.textContent='Creando cuenta…';
     try{const c=await auth.createUserWithEmailAndPassword(em,p);await c.user.updateProfile({displayName:n});await c.user.sendEmailVerification().catch(()=>{});user=auth.currentUser;await cargaTodo();route();}
     catch(x){er.textContent=errAuth(x);}
@@ -932,3 +1054,7 @@ function perfil(){
     user.updateProfile({displayName:n});db.collection('jueces').doc(user.uid).set({nombre:n,foto:$('.fp').dataset.v||''},{merge:true});toast('Perfil guardado');};
 }
 auth.getRedirectResult().catch(e=>{const c=(e&&e.code)||'';if(!c||c==='auth/no-auth-event')return;try{sessionStorage.setItem('jcerr',errAuth(e));if(location.hash==='#/login'||location.hash==='#/registro')route();}catch(x){}});
+// App instalable y disponible sin conexión (PWA).
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvt=e;syncInstall();});
+addEventListener('appinstalled',()=>{installEvt=null;syncInstall();});
+if('serviceWorker' in navigator){addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}

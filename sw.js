@@ -1,23 +1,23 @@
 // Service worker de ScoReps: guarda la app para abrir rápido y sin conexión.
 // Al publicar una versión nueva, cambia CACHE y las rutas ?v= de ASSETS.
-const CACHE = 'scoreps-v22';
+const CACHE = 'scoreps-v25';
 const ASSETS = [
   './',
   './index.html',
-  './style.css?v=22',
-  './app.js?v=22',
-  './config.js?v=22',
-  './qrcode.min.js?v=22',
-  './manifest.webmanifest?v=22',
-  './icon-192.png?v=22',
-  './icon-512.png?v=22',
-  './icon-maskable-512.png?v=22',
-  './apple-touch-icon.png?v=22',
-  './favicon-32.png?v=22',
-  './favicon-64.png?v=22',
-  './brand-wordmark-white.png?v=22',
-  './logo-white.png?v=22',
-  './logo-ink.png?v=22',
+  './style.css?v=25',
+  './app.js?v=25',
+  './config.js?v=25',
+  './qrcode.min.js?v=25',
+  './manifest.webmanifest?v=25',
+  './icon-192.png?v=25',
+  './icon-512.png?v=25',
+  './icon-maskable-512.png?v=25',
+  './apple-touch-icon.png?v=25',
+  './favicon-32.png?v=25',
+  './favicon-64.png?v=25',
+  './brand-wordmark-white.png?v=25',
+  './logo-white.png?v=25',
+  './logo-ink.png?v=25',
   'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js',
   'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js',
   'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js'

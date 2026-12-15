@@ -11,12 +11,12 @@
   "theme_color": "#141414",
   "categories": ["sports", "productivity"],
   "icons": [
-    { "src": "icon-192.png?v=22", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512.png?v=22", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icon-maskable-512.png?v=22", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icon-192.png?v=25", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png?v=25", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png?v=25", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Competencias", "short_name": "Competencias", "url": "./#/competencias", "icons": [{ "src": "icon-192.png?v=22", "sizes": "192x192" }] },
-    { "name": "Mis eventos", "short_name": "Eventos", "url": "./#/eventos", "icons": [{ "src": "icon-192.png?v=22", "sizes": "192x192" }] }
+    { "name": "Competencias", "short_name": "Competencias", "url": "./#/competencias", "icons": [{ "src": "icon-192.png?v=25", "sizes": "192x192" }] },
+    { "name": "Mis competencias", "short_name": "Competencias", "url": "./#/eventos", "icons": [{ "src": "icon-192.png?v=25", "sizes": "192x192" }] }
   ]
 }

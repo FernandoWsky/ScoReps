@@ -2,7 +2,7 @@ firebase.initializeApp(firebaseConfig);
 const auth=firebase.auth(),db=firebase.firestore();
 db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
 const $=s=>document.querySelector(s),app=$('#app');
-const APP_VERSION='22';
+const APP_VERSION='25';
 const setT=t=>{document.title=t?t+' · ScoReps':'ScoReps';};
 let installEvt=null;
 const syncInstall=()=>{const b=document.querySelector('#instalar');if(b)b.hidden=!installEvt;};
@@ -18,23 +18,45 @@ const isVerified=()=>!!user&&(user.emailVerified===true||isSuper());
 const rankLink=id=>location.origin+location.pathname+'#/e/'+id+'/ranking';
 const juezLink=id=>location.origin+location.pathname+'#/e/'+id+'/unirse';
 const orgDe=e=>ORGS.find(o=>o.id===(e&&e.organizacionId))||{};
+const isOrgAdmin=o=>!!o&&(isSuper()||(o.admins||[]).includes(mail()));
+const isEventAdmin=e=>!!e&&(isSuper()||(e.admins||[]).includes(mail())||isOrgAdmin(orgDe(e)));
 const pubEv=e=>{const o=orgDe(e),d={nombre:e.nombre||'',banner:e.banner||'',pagado:e.pagado!==false,juezLink:e.juezLink===true,actualizado:Date.now()};if(o.id){d.logo=o.logo||'';d.orgNombre=o.nombre||'';}return d;};
-const evRole=()=>{if(!user)return'';if(isSuper())return'super';const e=MIS.find(x=>x.id===EV);return e?((e.admins||[]).includes(mail())?'admin':'juez'):'';};
+const evRole=()=>{if(!user)return'';if(isSuper())return'super';const e=MIS.find(x=>x.id===EV);return e?(isEventAdmin(e)?'admin':'juez'):'';};
 const isEvAdmin=()=>evRole()==='super'||evRole()==='admin';
 const evPagado=()=>{if(isSuper())return true;const e=MIS.find(x=>x.id===EV);return !!e&&e.pagado!==false;};
-const cargaMIS=async()=>{MIS=[];if(!user||!user.email)return;try{const q=isSuper()?db.collection('eventos'):db.collection('eventos').where('miembros','array-contains',mail());MIS=(await q.get()).docs.map(d=>({id:d.id,...d.data()}));MIS.sort((a,b)=>(a.creado||0)-(b.creado||0));}catch(e){}};
+const mezclaEventos=docs=>{const m=new Map(MIS.map(e=>[e.id,e]));docs.forEach(d=>m.set(d.id,{id:d.id,...d.data()}));MIS=[...m.values()];};
+const cargaMIS=async()=>{MIS=[];if(!user||!user.email)return;try{if(isSuper()){mezclaEventos((await db.collection('eventos').get()).docs);}
+  else{const qs=await Promise.all([
+    db.collection('eventos').where('miembros','array-contains',mail()).get().catch(()=>null),
+    db.collection('eventos').where('admins','array-contains',mail()).get().catch(()=>null)
+  ]);mezclaEventos(qs.filter(Boolean).flatMap(s=>s.docs));}
+  MIS.sort((a,b)=>(a.creado||0)-(b.creado||0));}catch(e){}};
 const cargaORGS=async()=>{ORGS=[];if(!user||!user.email)return;const seen=new Set();
   try{const q=isSuper()?db.collection('organizaciones'):db.collection('organizaciones').where('miembros','array-contains',mail());const s=await q.get();s.docs.forEach(d=>{ORGS.push({id:d.id,...d.data()});seen.add(d.id);});}catch(e){}
   try{const ids=[...new Set(MIS.map(e=>e.organizacionId).filter(id=>id&&!seen.has(id)))];await Promise.all(ids.map(async id=>{try{const d=await db.collection('organizaciones').doc(id).get();if(d.exists){ORGS.push({id:d.id,...d.data()});seen.add(id);}}catch(e){}}));}catch(e){}
   ORGS.sort((a,b)=>(a.creado||0)-(b.creado||0)||String(a.nombre||'').localeCompare(String(b.nombre||'')));};
-const orgPub=o=>({nombre:o.nombre||'',ubicacion:o.ubicacion||'',logo:o.logo||'',actualizado:Date.now()});
+const cargaEventosAdminOrg=async()=>{if(!user)return;const orgs=ORGS.filter(isOrgAdmin);for(const o of orgs){try{const s=await db.collection('eventos').where('organizacionId','==',o.id).get();mezclaEventos(s.docs);}catch(e){}}
+  MIS.sort((a,b)=>(a.creado||0)-(b.creado||0));};
+const sincronizaMiembrosOrg=async(orgId,{silencioso=true}={})=>{
+  const o=ORGS.find(x=>x.id===orgId);if(!isOrgAdmin(o))return false;
+  const miembros=[...new Set([...(o.miembros||[]),...(o.admins||[])].filter(Boolean))];if(!miembros.length)return false;
+  try{
+    const s=await db.collection('eventos').where('organizacionId','==',orgId).get(),pend=s.docs.filter(d=>{
+      const m=d.data().miembros||[];return miembros.some(x=>!m.includes(x));
+    });
+    for(let i=0;i<pend.length;i+=400){const b=db.batch();pend.slice(i,i+400).forEach(d=>b.update(d.ref,{miembros:firebase.firestore.FieldValue.arrayUnion(...miembros)}));await b.commit();}
+    if(pend.length&&!silencioso)toast('Acceso actualizado en '+pend.length+' competencia(s).');
+    return pend.length>0;
+  }catch(e){if(!silencioso)toast('No se pudo actualizar el acceso ('+(e.code||e.message)+').','err');return false;}
+};
+const orgPub=o=>({nombre:o.nombre||'',ubicacion:o.ubicacion||'',deporte:o.deporte||'',logo:o.logo||'',actualizado:Date.now()});
 const espejaOrg=async o=>{if(!o||!o.id)return false;try{await db.collection('organizaciones_publicas').doc(o.id).set(orgPub(o),{merge:true});return true;}catch(e){return false;}};
 const cargaORGSPUB=async()=>{ORGSPUB=[];try{const s=await db.collection('organizaciones_publicas').get();ORGSPUB=s.docs.map(d=>({id:d.id,...d.data()}));}catch(e){}ORGSPUB.sort((a,b)=>String(a.nombre||'').localeCompare(String(b.nombre||'')));};
 const cargaSolicitudes=async()=>{MISREQ=[];ORGREQ=[];if(!user||!user.email)return;
   try{const s=await db.collection('solicitudes').where('uid','==',user.uid).get();MISREQ=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.creado||0)-(a.creado||0));}catch(e){}
   const admins=ORGS.filter(o=>(o.admins||[]).includes(mail()));
   try{const bloques=await Promise.all(admins.map(async o=>{try{const s=await db.collection('organizaciones').doc(o.id).collection('solicitudes').where('estado','==','pendiente').get();return s.docs.map(d=>({id:d.id,orgId:o.id,...d.data()}));}catch(e){return [];}}));ORGREQ=bloques.flat();}catch(e){}};
-const cargaTodo=async()=>{await cargaMIS();await cargaORGS();await cargaORGSPUB();await cargaSolicitudes();};
+const cargaTodo=async()=>{await cargaMIS();await cargaORGS();await cargaEventosAdminOrg();await cargaORGSPUB();await cargaSolicitudes();};
 const refrescaAuth=async()=>{if(!user)return false;try{await user.reload();}catch(e){}if(user.emailVerified)try{await user.getIdToken(true);}catch(e){}return !!user.emailVerified;};
 const autoVerifica=async()=>{if(!user||user.emailVerified||isSuper()||document.hidden)return;if(await refrescaAuth()){await cargaTodo();toast('Correo verificado. Tus permisos ya están activos.');route();}};
 const net=()=>document.body.classList.toggle('off',!navigator.onLine);
@@ -43,16 +65,38 @@ addEventListener('online',net);addEventListener('offline',net);net();
 const TN={cap:'FOR TIME',amrap:'AMRAP',libre:'Sin tiempo'};
 const bl=p=>p.bloques||[{tipo:'cap',cap:p.cap,rutina:p.rutina}];
 const TT=b=>b.rutina.reduce((s,e)=>s+(e.reps||1),0);
-const ptsR=(r,p)=>r.pts??Math.round(r.reps/(r.total||TT(bl(p)[r.bloque||0]))*10000)/100;
-const modo=p=>p.pun||'reps',uni=p=>modo(p)==='pct'?'pts':'reps';
-const val=(r,p)=>modo(p)==='pct'?ptsR(r,p):Math.round((r.reps||0)*100)/100;
+const nulasRestan=p=>!!(p&&p.herramientas&&p.herramientas.nulasResta);
+const repsNetas=(r,p)=>Math.max(0,(+r.reps||0)-(nulasRestan(p)?(+r.nulas||0):0));
+const ptsR=(r,p)=>nulasRestan(p)?Math.round(repsNetas(r,p)/(r.total||TT(bl(p)[r.bloque||0]))*10000)/100:(r.pts??Math.round((+r.reps||0)/(r.total||TT(bl(p)[r.bloque||0]))*10000)/100);
+const modo=p=>p.pun||'reps',uni=p=>modo(p)==='pct'?'pts':modo(p)==='maxtime'?'s':'reps';
+const esMax=p=>modo(p)==='maxreps'||modo(p)==='maxtime';
+const modoNombre=p=>modo(p)==='maxreps'?'Max Reps':modo(p)==='maxtime'?'Max Time':modo(p)==='pct'?'Porcentaje':'Repeticiones';
+const val=(r,p)=>modo(p)==='pct'?ptsR(r,p):modo(p)==='maxtime'?Math.round(((+r.segundos||+r.reps||0)*100))/100:Math.round(repsNetas(r,p)*100)/100;
+const tamEquipo=p=>Math.max(1,Math.floor(+((p||{}).tamEquipo)||1));
+const nombreModalidad=n=>n===1?'Individual':n===2?'Parejas':n===3?'Tríos':n===4?'Cuartetos':'Equipo de '+n;
+const claveEquipo=s=>String(s||'').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').toLowerCase();
+const idEquipo=(p,key)=>{let h=2166136261;for(const c of String(p.id)+'|'+key)h=Math.imul(h^c.charCodeAt(0),16777619);return 'equipo_'+(h>>>0).toString(36);};
+const miembrosEntidad=a=>a&&Array.isArray(a.miembros)?a.miembros:(a?[a]:[]);
+const fotoEntidad=(a,c='')=>{const ms=miembrosEntidad(a).filter(Boolean);if(ms.length<2)return av((ms[0]||a||{}).foto,c);const one=x=>x.foto?av(x.foto,c):`<span class="av avph ${c}">${esc(String(x.nombre||'?').trim().slice(0,1).toUpperCase())}</span>`;return `<span class="avatar-stack">${ms.slice(0,4).map(one).join('')}${ms.length>4?`<b>+${ms.length-4}</b>`:''}</span>`;};
+const equiposCategoria=(D,p)=>{
+  const size=tamEquipo(p),atletas=D.a||[];
+  if(size===1)return{entidades:atletas.map(a=>({...a,miembros:[a],atletaIds:[a.id]})),incompletos:[]};
+  const map=new Map(),incompletos=[];
+  atletas.filter(a=>a.cat===p.nombre).forEach(a=>{const key=claveEquipo(a.equipoKey||a.equipo);if(!key){incompletos.push({nombre:a.nombre,cantidad:1,esperados:size});return;}const q=map.get(key)||{key,miembros:[]};q.miembros.push(a);map.set(key,q);});
+  const entidades=[];for(const q of map.values()){
+    if(q.miembros.length!==size){incompletos.push({nombre:q.miembros[0].equipoNombre||q.miembros[0].equipo||q.key,cantidad:q.miembros.length,esperados:size});continue;}
+    const label=q.miembros[0].equipoNombre||q.miembros[0].equipo||q.key;
+    entidades.push({id:idEquipo(p,q.key),grupo:true,equipoKey:q.key,equipoNombre:label,miembros:q.miembros,atletaIds:q.miembros.map(a=>a.id),nombre:q.miembros.map(a=>a.nombre).join(' + '),cat:p.nombre});
+  }
+  return{entidades,incompletos};
+};
 const fmtS=s=>s>=60&&s%60===0?s/60+'min':s+'s';
 const fmtMs=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms%60000/1000)).padStart(2,'0')+'.'+String(Math.floor(ms%1000)).padStart(3,'0');
 const fr=x=>Math.round(x*10)/10;
 const U={s:1,sg:1,seg:1,segs:1,segundos:1,min:60,mins:60,minutos:60,m:60};
-const pl=l=>{const m=l.trim().match(/^(.+?)\s+(\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)?$/);if(!m)return null;const n=parseFloat(m[2].replace(',','.')),u=(m[3]||'').toLowerCase();if(u&&!U[u])return null;return u?{nombre:m[1].trim(),seg:n*U[u]}:{nombre:m[1].trim(),reps:n};};
+const pl=l=>{const s=l.trim(),lead=s.match(/^(\d+(?:[.,]\d+)?)\s+(.+)$/);if(lead)return{nombre:lead[2].trim(),reps:parseFloat(lead[1].replace(',','.'))};const m=s.match(/^(.+?)\s+(\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)?$/);if(!m)return null;const n=parseFloat(m[2].replace(',','.')),u=(m[3]||'').toLowerCase();if(u&&!U[u])return null;return u?{nombre:m[1].trim(),seg:n*U[u]}:{nombre:m[1].trim(),reps:n};};
 const pr=l=>{const [a,b]=l.split(/[\/|]/),e=pl(a);if(!e)return null;if(b){const c=pl(b);if(!c)return null;e.castigo=c;}return e;};
-const ser=e=>e.nombre+' '+(e.reps||fmtS(e.seg))+(e.castigo?' / '+e.castigo.nombre+' '+(e.castigo.reps||fmtS(e.castigo.seg)):'');
+const ser=e=>e.max?e.nombre:e.nombre+' '+(e.reps||fmtS(e.seg))+(e.castigo?' / '+e.castigo.nombre+' '+(e.castigo.reps||fmtS(e.castigo.seg)):'');
 const foto=f=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas'),s=Math.min(i.width,i.height),z=200;c.width=c.height=z;c.getContext('2d').drawImage(i,(i.width-s)/2,(i.height-s)/2,s,s,0,0,z,z);URL.revokeObjectURL(i.src);ok(c.toDataURL('image/jpeg',.7));};i.onerror=()=>no(new Error('imagen'));i.src=URL.createObjectURL(f);});
 const bannerFoto=f=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const z=Math.min(1,900/i.width,600/i.height),w=Math.round(i.width*z),h=Math.round(i.height*z);const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(i,0,0,w,h);URL.revokeObjectURL(i.src);ok(c.toDataURL('image/jpeg',.7));};i.onerror=()=>no(new Error('imagen'));i.src=URL.createObjectURL(f);});
 const av=(x,c,at)=>x?`<img class="av ${c||''}" src="${x}" alt=""${at?' '+at:''}>`:'';
@@ -71,10 +115,10 @@ const heroBg=async(el,src)=>{if(!el||!src)return;const c=await domColor(src);if(
 const tintCache=new Map();
 const pintaLogo=(root=document)=>{const scope=root&&root.querySelectorAll?root:document;scope.querySelectorAll('img[data-tint]').forEach(img=>{const src=img.getAttribute('src');if(!src||img.dataset.tintSrc===src)return;img.dataset.tintSrc=src;const go=c=>{if(!c)return;const avg=(c[0]+c[1]+c[2])/3,dark=Math.max(...c)-Math.min(...c)<12&&avg<55,base=dark?mixC(c,.65):mixC(c,.1);img.style.background=rgb(base);img.style.borderColor=rgb(mixC(base,.45));};if(tintCache.has(src)){go(tintCache.get(src));return;}domColor(src).then(c=>{tintCache.set(src,c);go(c);}).catch(()=>{});});};
 const calc=(D,sel,cat,blk)=>{
-  const A=id=>D.a.find(a=>a.id===id)||{},cc=id=>A(id).cat||'Sin categoría';
+  const A=id=>D.a.find(a=>a.id===id)||{},cc=r=>r.cat||A(r.atletaId).cat||'Sin categoría';
   const ps=sel==='total'?D.p:D.p.filter(p=>p.id===sel),m={},todo=blk==='all'||sel==='total';
-  ps.forEach((p,pi)=>D.r.filter(r=>r.pruebaId===p.id&&(!cat||cc(r.atletaId)===cat)&&(todo||(r.bloque||0)===+blk)).forEach(r=>{
-    const o=m[r.atletaId]=m[r.atletaId]||{id:r.atletaId,n:A(r.atletaId).nombre||r.nombre,s:0,t:0,nu:0,k:0,d:[],pt:[],pr:new Set()};
+  ps.forEach((p,pi)=>D.r.filter(r=>r.pruebaId===p.id&&(!cat||cc(r)===cat)&&(todo||(r.bloque||0)===+blk)).forEach(r=>{
+    const ids=r.atletaIds||[r.atletaId],o=m[r.atletaId]=m[r.atletaId]||{id:r.atletaId,atletaIds:ids,miembros:ids.map(A),equipoNombre:r.equipoNombre||'',n:r.nombre||A(r.atletaId).nombre,s:0,t:0,nu:0,k:0,d:[],pt:[],pr:new Set()};
     const v=val(r,p);o.s+=v;o.t+=r.tiempo||0;o.nu+=r.nulas||0;if(r.done)o.k++;if(r.det)o.d.push(r.det);o.pt.push([pi*100+(r.bloque||0),v]);o.pr.add(p.id);}));
   const us=[...new Set(ps.map(uni))],u=us.length===1?us[0]:'pts';
   const rows=Object.values(m).map(o=>({...o,s:Math.round(o.s*100)/100,t:Math.round(o.t*10)/10,nb:todo?[...o.pr].reduce((x,id)=>x+bl(D.p.find(p=>p.id===id)).length,0):1})).sort((a,b)=>b.s-a.s||a.t-b.t);
@@ -87,8 +131,8 @@ const exportar=async(D,pid)=>{
   const nm=t=>{const b=t.replace(/[\\\/?*\[\]:]/g,' ').trim().slice(0,27);let n=b,i=2;while(used.has(n.toLowerCase()))n=b.slice(0,25)+' '+i++;used.add(n.toLowerCase());return n;};
   (pid?D.p.filter(p=>p.id===pid):D.p).forEach(p=>{
     const {rows,pos,u}=calc(D,p.id,'','all');
-    X.utils.book_append_sheet(wb,X.utils.json_to_sheet(rows.map((o,i)=>({Lugar:pos[i],Atleta:o.n,Club:A(o.id).club||'',Origen:A(o.id).lugar||'',Edad:A(o.id).edad||'',['Puntaje ('+u+')']:o.s,'Tiempo total (s)':o.t,Nulas:o.nu,Bloques:o.k+'/'+o.nb,Desglose:o.pt.sort((x,y)=>x[0]-y[0]).map(x=>Math.round(x[1]*100)/100).join(' + ')}))),nm('Ranking '+p.nombre));
-    const det=D.r.filter(r=>r.pruebaId===p.id).map(r=>{const b=bl(p)[r.bloque||0]||{};return {Atleta:r.nombre,Bloque:(r.bloque||0)+1,Tipo:TN[b.tipo]||'',Puntaje:val(r,p),Unidad:uni(p),Repeticiones:r.reps||0,'Tiempo (s)':r.tiempo||0,Nulas:r.nulas||0,Rupturas:r.rompe||0,Estado:r.done?(r.completo?'Completa':'Terminada'):'En curso',Juez:r.juez||'',Fecha:r.fin?new Date(r.fin).toLocaleString('es-MX'):''};});
+      X.utils.book_append_sheet(wb,X.utils.json_to_sheet(rows.map((o,i)=>{const ms=(o.atletaIds||[o.id]).map(A);return {Lugar:pos[i],Atleta:o.n,Equipo:o.equipoNombre||'',Integrantes:ms.map(a=>a.nombre).filter(Boolean).join(' + '),Club:[...new Set(ms.map(a=>a.club).filter(Boolean))].join(' / '),Origen:[...new Set(ms.map(a=>a.lugar).filter(Boolean))].join(' / '),['Puntaje ('+u+')']:o.s,'Tiempo total (s)':o.t,Nulas:o.nu,Etapas:o.k+'/'+o.nb,Desglose:o.pt.sort((x,y)=>x[0]-y[0]).map(x=>Math.round(x[1]*100)/100).join(' + ')};})),nm('Ranking '+p.nombre));
+    const det=D.r.filter(r=>r.pruebaId===p.id).map(r=>{const b=bl(p)[r.bloque||0]||{};return {Atleta:r.nombre,Etapa:(r.bloque||0)+1,Tipo:TN[b.tipo]||'',Puntaje:val(r,p),Unidad:uni(p),Repeticiones:r.reps||0,'Tiempo (s)':r.tiempo||0,Nulas:r.nulas||0,Rupturas:r.rompe||0,Estado:r.done?(r.completo?'Completa':'Terminada'):'En curso',Juez:r.juez||'',Fecha:r.fin?new Date(r.fin).toLocaleString('es-MX'):''};});
     X.utils.book_append_sheet(wb,X.utils.json_to_sheet(det),nm('Detalle '+p.nombre));
   });
   if(!wb.SheetNames.length)return toast('No hay categorías que exportar.','err');
@@ -247,7 +291,7 @@ async function cambiarVivo(id,val){
 }
 async function borrarOrg(id){
   const o=ORGS.find(x=>x.id===id)||{},n=MIS.filter(e=>e.organizacionId===id).length;
-  if(n){toast('Esta organización tiene '+n+' evento(s). Bórralos primero desde Eventos.','err');return false;}
+  if(n){toast('Esta organización tiene '+n+' competencia(s). Bórralas primero desde Mis competencias.','err');return false;}
   if(!(await ask('¿Borrar la organización "'+(o.nombre||'')+'"? Esta acción no se puede deshacer.',{title:'Borrar organización',ok:'Borrar',danger:true})))return false;
   try{
     const ss=await db.collection('solicitudes').where('orgId','==',id).get().catch(()=>null);
@@ -269,39 +313,43 @@ const empty=(icon,title,text,cta)=>`<div class="empty"><div class="eic">${ic(ico
 // ---------- Acciones compartidas de eventos ----------
 async function borrarEvento(id){
   const ev=MIS.find(x=>x.id===id)||{};
-  if(!(await ask('¿Borrar el evento "'+(ev.nombre||'')+'" y TODOS sus atletas, categorías y resultados? No se puede deshacer.',{title:'Borrar evento',ok:'Borrar',danger:true})))return false;
+  if(!(await ask('¿Borrar la competencia "'+(ev.nombre||'')+'" y TODOS sus atletas, categorías y resultados? No se puede deshacer.',{title:'Borrar competencia',ok:'Borrar',danger:true})))return false;
   try{
     for(const c of ['atletas','pruebas','resultados']){const sn=await db.collection(c).where('evento','==',id).get();for(let i=0;i<sn.docs.length;i+=400){const b=db.batch();sn.docs.slice(i,i+400).forEach(d=>b.delete(d.ref));await b.commit();}}
     const b=db.batch();b.delete(db.collection('eventos_publicos').doc(id));b.delete(db.collection('eventos').doc(id));await b.commit();
   }catch(x){toast('No se pudo borrar ('+(x.code||x.message)+').','err');return false;}
-  await cargaTodo();toast('Evento borrado');return true;
+  await cargaTodo();toast('Competencia eliminada');return true;
 }
 async function cambiarPago(id,val){
   const ev=MIS.find(x=>x.id===id)||{},pub=pubEv({...ev,pagado:val});
   try{const b=db.batch();b.set(db.collection('eventos').doc(id),{pagado:val,pago:{estado:val?'pagado':'pendiente',fecha:Date.now(),por:mail()}},{merge:true});b.set(db.collection('eventos_publicos').doc(id),pub,{merge:true});await b.commit();}
   catch(x){toast('No se pudo actualizar el pago ('+(x.code||x.message)+').','err');return false;}
-  await cargaTodo();toast(val?'Evento marcado como pagado':'Evento marcado como pendiente');return true;
+  await cargaTodo();toast(val?'Competencia marcada como pagada':'Competencia marcada como pendiente');return true;
 }
 
 // ---------- Crear / editar evento en su propio cuadro ----------
 function eventoModal({ev=null,orgId='',onSaved=null}={}){
   if(!isVerified())return verifica();
+  const sup=isSuper(),esEdit=!!ev,orgsPermitidas=sup?ORGS:ORGS.filter(isOrgAdmin);
+  if(esEdit&&!isEventAdmin(ev)){toast('Solo un administrador de la organización puede editar esta competencia.','err');return;}
+  if(!esEdit&&!orgsPermitidas.length){toast('Solo un administrador puede crear competencias. Solicita el rol de administrador de una organización.','err');return;}
+  if(orgId&&!sup&&!orgsPermitidas.some(o=>o.id===orgId)){toast('Solo un administrador de la organización puede crear eventos.','err');return;}
   if(!ORGS.length){toast('Primero crea una organización','err');location.hash='#/organizaciones';return;}
-  const sup=isSuper(),esEdit=!!ev,oid0=ev?(ev.organizacionId||''):(orgId||''),puedeOrg=sup||(!esEdit&&!orgId);
-  const opc=ORGS.map(o=>`<option value="${o.id}"${o.id===oid0?' selected':''}>${esc(o.nombre)}</option>`).join('');
-  const B=modalBox(`<div class="mhead"><h3>${esEdit?'Editar evento':'Crear evento'}</h3><button type="button" class="x" data-close aria-label="Cerrar">✕</button></div>
+  const oid0=ev?(ev.organizacionId||''):(orgId||''),puedeOrg=sup||(!esEdit&&!orgId),orgsSelect=sup?ORGS:orgsPermitidas;
+  const opc=orgsSelect.map(o=>`<option value="${o.id}"${o.id===oid0?' selected':''}>${esc(o.nombre)}</option>`).join('');
+  const B=modalBox(`<div class="mhead"><h3>${esEdit?'Editar competencia':'Crear competencia'}</h3><button type="button" class="x" data-close aria-label="Cerrar">✕</button></div>
     <form id="fevm">
       ${puedeOrg?`<div class="lab">Organización</div><select name="o" required><option value="">— Elegir organización —</option>${opc}</select>`:`<p class="sub">Organización: <b>${esc((ORGS.find(o=>o.id===oid0)||{}).nombre||'')}</b></p><input type="hidden" name="o" value="${esc(oid0)}">`}
-      <div class="lab">Nombre del evento</div><input name="n" placeholder="Ej. CrossFit Open 2026" required value="${esc((ev&&ev.nombre)||'')}" autocomplete="off">
+      <div class="lab">Nombre de la competencia</div><input name="n" placeholder="Ej. Copa de Primavera 2026" required value="${esc((ev&&ev.nombre)||'')}" autocomplete="off">
       ${sup?pplHTML('adm','Administradores (opcional)',(ev&&ev.admins)||[]):''}
-      <div class="mrow"><button type="button" class="sec" data-close>Cancelar</button><button type="submit" id="fevok">${esEdit?'Guardar cambios':'Crear evento'}</button></div>
+      <div class="mrow"><button type="button" class="sec" data-close>Cancelar</button><button type="submit" id="fevok">${esEdit?'Guardar cambios':'Crear competencia'}</button></div>
     </form>`);
   const form=B.body.querySelector('#fevm');
   setupPpl(B.body);
   form.onsubmit=async e=>{
     e.preventDefault();
     const f=e.target,n=f.n.value.trim(),oid=f.o.value,btn=form.querySelector('#fevok');
-    if(!n)return toast('Escribe el nombre del evento','err');
+    if(!n)return toast('Escribe el nombre de la competencia','err');
     btn.disabled=true;
     if(esEdit){
       const old=MIS.find(x=>x.id===ev.id)||ev,a=sup?[...new Set([mail(),...pplList(form,'adm')])]:(old.admins||[]);
@@ -311,27 +359,29 @@ function eventoModal({ev=null,orgId='',onSaved=null}={}){
       const pub=pubEv({...old,nombre:n,organizacionId:(sup&&oid)?oid:old.organizacionId});
       btn.textContent='Guardando…';
       try{const b=db.batch();b.set(db.collection('eventos').doc(ev.id),dato,{merge:true});b.set(db.collection('eventos_publicos').doc(ev.id),pub,{merge:true});await b.commit();}
-      catch(x){btn.disabled=false;btn.textContent='Guardar cambios';return toast('No se pudo guardar el evento ('+(x.code||x.message)+').','err');}
-      B.close();await cargaTodo();toast('Evento actualizado');if(onSaved)onSaved();else route();return;
+      catch(x){btn.disabled=false;btn.textContent='Guardar cambios';return toast('No se pudo guardar la competencia ('+(x.code||x.message)+').','err');}
+      B.close();await cargaTodo();toast('Competencia actualizada');if(onSaved)onSaved();else route();return;
     }
     if(!oid){btn.disabled=false;return toast('Elige una organización','err');}
-    const a=sup?pplList(form,'adm'):[mail()],admins=[...new Set([mail(),...a])],miembros=[...admins];
+    const a=sup?pplList(form,'adm'):[mail()],admins=[...new Set([mail(),...a])],org=ORGS.find(o=>o.id===oid),miembros=[...new Set([...(org&&org.miembros||[]),...(org&&org.admins||[]),...admins])];
     btn.textContent='Creando…';
     let ref;
     try{ref=await db.collection('eventos').add({nombre:n,organizacionId:oid,admins,miembros,creado:Date.now(),pagado:sup,pago:{estado:sup?'pagado':'pendiente',fecha:sup?Date.now():null}});
       await db.collection('eventos_publicos').doc(ref.id).set(pubEv({nombre:n,organizacionId:oid,banner:'',pagado:sup,juezLink:false}));}
-    catch(x){if(ref)await db.collection('eventos').doc(ref.id).delete().catch(()=>{});btn.disabled=false;btn.textContent='Crear evento';return toast('No se pudo crear el evento ('+(x.code||x.message)+').'+(x.code==='permission-denied'?' Verifica tu correo.':''),'err');}
+    catch(x){if(ref)await db.collection('eventos').doc(ref.id).delete().catch(()=>{});btn.disabled=false;btn.textContent='Crear competencia';return toast('No se pudo crear la competencia ('+(x.code||x.message)+').'+(x.code==='permission-denied'?' Verifica tu correo.':''),'err');}
     B.close();await cargaTodo();
-    if(sup){toast('Evento creado');if(onSaved)onSaved();else route();return;}
+    if(sup){toast('Competencia creada');if(onSaved)onSaved();else route();return;}
     location.hash='#/e/'+ref.id+'/pago';
   };
 }
 function orgModal({org=null,onSaved=null}={}){
   const esEdit=!!org;
   if(!esEdit&&!isVerified())return verifica();
+  const sports=['Fitness funcional','Cross training','Halterofilia','Powerlifting','Gimnasia','Atletismo','Hyrox / fitness race','Otro'],sport=(org&&org.deporte)||'Fitness funcional',sportKnown=sports.includes(sport);
   const B=modalBox(`<div class="mhead"><h3>${esEdit?'Editar organización':'Crear organización'}</h3><button type="button" class="x" data-close aria-label="Cerrar">✕</button></div>
     <form id="forgm">
       <div class="lab">Nombre</div><input name="n" placeholder="Ej. Box Central" required value="${esc((org&&org.nombre)||'')}" autocomplete="off">
+      <div class="lab">Deporte o disciplina principal</div><select name="sport">${sports.map(s=>`<option value="${esc(s)}"${(sportKnown?s===sport:s==='Otro')?' selected':''}>${esc(s)}</option>`).join('')}</select><input name="sportOtro" placeholder="Especifica el deporte" value="${esc(sportKnown?'':sport)}"${sportKnown?' hidden':''}>
       <div class="lab">Ciudad / sede</div><input name="u" placeholder="Opcional" value="${esc((org&&org.ubicacion)||'')}">
       <div class="lab">Descripción</div><textarea name="d" rows="2" placeholder="Opcional">${esc((org&&org.descripcion)||'')}</textarea>
       <div class="lab">Logo</div>${fpHTML()}
@@ -340,36 +390,44 @@ function orgModal({org=null,onSaved=null}={}){
     </form>`);
   const form=B.body.querySelector('#forgm');
   fpSet(B.body.querySelector('.fp'),(org&&org.logo)||'');
+  const sp=form.querySelector('[name="sport"]'),so=form.querySelector('[name="sportOtro"]');sp.onchange=()=>{so.hidden=sp.value!=='Otro';if(!so.hidden)so.focus();};
   setupPpl(B.body);
   form.onsubmit=async e=>{
     e.preventDefault();
-    const f=e.target,n=f.n.value.trim(),btn=form.querySelector('#forgok'),lg=B.body.querySelector('.fp').dataset.v||'';
+    const f=e.target,n=f.n.value.trim(),sportVal=f.sport.value==='Otro'?f.sportOtro.value.trim():f.sport.value,btn=form.querySelector('#forgok'),lg=B.body.querySelector('.fp').dataset.v||'';
     if(!n)return toast('Escribe el nombre de la organización','err');
+    if(!sportVal)return toast('Especifica el deporte principal de la organización.','err');
     btn.disabled=true;btn.textContent='Guardando…';
     if(esEdit){
       const adm=[...new Set([mail(),...pplList(form,'orgadm')])],mie=[...new Set([...(org.miembros||[]),...adm])];
-      try{await db.collection('organizaciones').doc(org.id).update({nombre:n,ubicacion:f.u.value.trim(),descripcion:f.d.value.trim(),logo:lg,admins:adm,miembros:mie});}
+      try{await db.collection('organizaciones').doc(org.id).update({nombre:n,deporte:sportVal,ubicacion:f.u.value.trim(),descripcion:f.d.value.trim(),logo:lg,admins:adm,miembros:mie});}
       catch(x){btn.disabled=false;btn.textContent='Guardar cambios';return toast('No se pudo guardar ('+(x.code||x.message)+').','err');}
-      await espejaOrg({id:org.id,nombre:n,ubicacion:f.u.value.trim(),logo:lg});
+      await espejaOrg({id:org.id,nombre:n,ubicacion:f.u.value.trim(),deporte:sportVal,logo:lg});
       for(const ev of MIS.filter(e=>e.organizacionId===org.id)){try{await db.collection('eventos_publicos').doc(ev.id).set({...pubEv(ev),logo:lg,orgNombre:n},{merge:true});}catch(x){}}
       B.close();await cargaTodo();toast('Organización actualizada');if(onSaved)onSaved();else route();return;
     }
     let ref;
-    try{ref=await db.collection('organizaciones').add({nombre:n,ubicacion:f.u.value.trim(),descripcion:f.d.value.trim(),logo:lg,admins:[mail()],miembros:[mail()],creado:Date.now(),createdAt:firebase.firestore.FieldValue.serverTimestamp()});}
+    try{ref=await db.collection('organizaciones').add({nombre:n,deporte:sportVal,ubicacion:f.u.value.trim(),descripcion:f.d.value.trim(),logo:lg,admins:[mail()],miembros:[mail()],creado:Date.now(),createdAt:firebase.firestore.FieldValue.serverTimestamp()});}
     catch(x){btn.disabled=false;btn.textContent='Crear organización';return toast('No se pudo crear ('+(x.code||x.message)+').'+(x.code==='permission-denied'?' Verifica tu correo.':''),'err');}
-    await espejaOrg({id:ref.id,nombre:n,ubicacion:f.u.value.trim(),logo:lg});
+    await espejaOrg({id:ref.id,nombre:n,ubicacion:f.u.value.trim(),deporte:sportVal,logo:lg});
     B.close();await cargaTodo();toast('Organización creada');location.hash='#/o/'+ref.id;
   };
 }
 const bloqueSum=(r,p)=>{
   const k=r.bloque||0,b=bl(p)[k];if(!b)return'';
+  if(esMax(p)){const e=b.rutina[0]||{},marc=val(r,p),un=uni(p);
+    return `<section class="bk"><div class="bh"><span class="tag">${modoNombre(p)}</span><b class="sc">${marc}<small>${un}</small></b></div>
+    <p class="rt">${esc(e.nombre||'Movimiento')} · máximo ${un==='s'?'tiempo':'repeticiones'}</p>
+    <div class="kp"><div><b>${marc}</b><span>${un==='s'?'segundos':'repeticiones'}</span></div><div><b>${r.nulas||0}</b><span>nulas</span></div><div><b>${fmtD(r.tiempo||0)}</b><span>tiempo</span></div></div>
+    <p class="sub">${r.completo?'Marca registrada':(r.done?'Terminada':'En curso')} · Juez: ${esc(r.juez||'—')}</p></section>`;}
   const T_=TT(b),w=r.reps||0,amr=b.tipo==='amrap',vc=Math.floor(w/T_+1e-9),vi=Math.round((w/T_-vc)*100);
   let acc=0,prev=0;
   const filas=amr?'':b.rutina.map((e,i)=>{const u=e.reps||1,h=Math.max(0,Math.min(u,w-acc));acc+=u;const t=(r.splits||[])[i];const dt=t!=null?fmtD(t-prev):'—';if(t!=null)prev=t;
     return `<tr><td>${esc(e.nombre)}</td><td>${e.seg?fmtD(h*e.seg)+' / '+fmtS(e.seg):fr(h)+'/'+e.reps}</td><td>${dt}</td></tr>`;}).join('');
-  return `<section class="bk"><div class="bh"><span class="tag">Bloque ${k+1} · ${TN[b.tipo]}${b.cap?' · '+fmt(b.cap):''}</span><b class="sc">${val(r,p)}<small>${uni(p)}</small></b></div>
+  return `<section class="bk"><div class="bh"><span class="tag">Etapa ${k+1} · ${TN[b.tipo]}${b.cap?' · '+fmt(b.cap):''}</span><b class="sc">${val(r,p)}<small>${uni(p)}</small></b></div>
   <p class="rt">${b.rutina.map(e=>esc(ser(e))).join(' · ')}</p>
   <div class="kp"><div><b>${amr?vc+' + '+vi+'%':fr(w)+'/'+T_}</b><span>${amr?'vueltas':'repeticiones'}</span></div><div><b>${r.nulas||0}</b><span>nulas</span></div><div><b>${fmtD(r.tiempo||0)}</b><span>tiempo</span></div><div><b>${r.rompe||0}</b><span>rupturas</span></div></div>
+  ${nulasRestan(p)&&r.nulas?`<p class="sub">Puntaje neto: se descontaron ${r.nulas} nula(s) de ${fr(w)} repeticiones.</p>`:''}
   ${amr?'':`<div class="tw"><table><tr><th>Ejercicio</th><th>Logrado</th><th>Tiempo</th></tr>${filas}</table></div>`}
   <p class="sub">${r.completo?'Rutina completa':(r.done?'Terminada':'En curso')} · Juez: ${esc(r.juez||'—')}</p></section>`;
 };
@@ -380,13 +438,13 @@ const drawer=()=>{
     const it=[drawerLink(evHash('ranking'),'trophy','Ranking',h===evHash('ranking'))];
     it.push(drawerLink(evHash('atletas'),'users','Atletas',h===evHash('atletas')));
     if(user&&evRole())it.push(drawerLink(evHash('juez'),'timer','Juzgar',h===evHash('juez')));
-    if(user&&isEvAdmin())it.push(drawerLink(evHash('admin'),'sliders','Panel del evento',h===evHash('admin')));
+     if(user&&isEvAdmin())it.push(drawerLink(evHash('admin'),'sliders','Panel de la competencia',h===evHash('admin')||h.startsWith(evHash('admin')+'?')));
     if(user&&isEvAdmin()&&!evPagado())it.push(drawerLink(evHash('pago'),'alert','Activar y pagar',h===evHash('pago')));
-    secs.push(['Este evento',it]);
+     secs.push(['Competencia actual',it]);
   }
   const gen=[drawerLink('#/competencias','trophy','Competencias',h==='#/'||h==='#/competencias')];
   if(user)gen.push(
-    drawerLink('#/eventos','calendar','Mis eventos',h==='#/eventos'),
+    drawerLink('#/eventos','calendar','Mis competencias',h==='#/eventos'),
     drawerLink('#/organizaciones','building','Organizaciones',h==='#/organizaciones'||h.startsWith('#/o/'),ORGREQ.length?`<i class="dbadge">${ORGREQ.length}</i>`:''),
     drawerLink('#/perfil','user','Perfil',h==='#/perfil')
   );
@@ -398,12 +456,12 @@ const drawer=()=>{
     drawerLink('#/terminos','info','Términos',h==='#/terminos')
   ]]);
   const ub=user?`<div class="duser"><span class="dav">${user.photoURL?`<img src="${esc(user.photoURL)}" alt="">`:esc((user.displayName||mail()||'?').trim().slice(0,1).toUpperCase())}</span><span class="dutx"><b>${esc(user.displayName||'Mi cuenta')}</b><small>${esc(maskMail(mail()))}</small></span>${isVerified()?'<span class="badge ok">Verificado</span>':'<span class="badge warn">Sin verificar</span>'}</div>`:'';
-  return `<div id="drawer" class="drawer" aria-hidden="true"><div class="dscrim" data-dclose></div><aside class="dpanel" role="dialog" aria-modal="true" aria-label="Menú principal" tabindex="-1"><div class="dtop"><img src="brand-wordmark-white.png?v=22" alt="ScoReps"><button type="button" class="dclose" data-dclose aria-label="Cerrar menú">${ic('x')}</button></div>${ub}<nav class="dnav" aria-label="Menú principal">${secs.map(([t,it])=>`<div class="dgroup"><h3>${esc(t)}</h3>${it.join('')}</div>`).join('')}</nav><div class="dfoot"><span>ScoReps v${APP_VERSION}</span>${user?'<button type="button" class="dout" data-out>Cerrar sesión</button>':'<a href="#/login">Entrar</a>'}</div></aside></div>`;
+  return `<div id="drawer" class="drawer" aria-hidden="true"><div class="dscrim" data-dclose></div><aside class="dpanel" role="dialog" aria-modal="true" aria-label="Menú principal" tabindex="-1"><div class="dtop"><img src="brand-wordmark-white.png?v=25" alt="ScoReps"><button type="button" class="dclose" data-dclose aria-label="Cerrar menú">${ic('x')}</button></div>${ub}<nav class="dnav" aria-label="Menú principal">${secs.map(([t,it])=>`<div class="dgroup"><h3>${esc(t)}</h3>${it.join('')}</div>`).join('')}</nav><div class="dfoot"><span>ScoReps v${APP_VERSION}</span>${user?'<button type="button" class="dout" data-out>Cerrar sesión</button>':'<a href="#/login">Entrar</a>'}</div></aside></div>`;
 };
 const nav=()=>{
   const juez=EV&&user&&evRole()?`<a class="hq" href="${evHash('juez')}" aria-label="Juzgar">${ic('timer')}<span>Juzgar</span></a>`:'';
   const ses=user?`<a class="hq" href="#/" id="out" aria-label="Salir">${ic('out')}<span>Salir</span></a>`:`<a class="hq" href="#/login" aria-label="Entrar">${ic('in')}<span>Entrar</span></a>`;
-  return `<header><a href="${EV?evHash('ranking'):'#/'}" class="br" aria-label="ScoReps"><img src="brand-wordmark-white.png?v=22" alt="ScoReps"></a><div class="hquick">${juez}${ses}<button type="button" class="hq mbtn" id="mbtn" aria-label="Abrir menú" aria-controls="drawer" aria-expanded="false">${ic('menu')}<span>Menú</span></button></div></header>${drawer()}`;
+  return `<header><a href="${EV?evHash('ranking'):'#/'}" class="br" aria-label="ScoReps"><img src="brand-wordmark-white.png?v=25" alt="ScoReps"></a><div class="hquick">${juez}${ses}<button type="button" class="hq mbtn" id="mbtn" aria-label="Abrir menú" aria-controls="drawer" aria-expanded="false">${ic('menu')}<span>Menú</span></button></div></header>${drawer()}`;
 };
 let drawerFocus=null;
 function abrirDrawer(){
@@ -460,7 +518,7 @@ function datos(cb,wantJudges){
     D.j=s.exists?[{id:s.id,...s.data()}]:[];D.ok.j=1;cb(D);
   },()=>{D.ok.j=1;cb(D);}));
   else D.ok.j=1;
-  // Solo datos públicos del evento: nombre, banner, pago y enlace de jueces.
+  // Solo datos públicos de la competencia: nombre, banner, pago y enlace de jueces.
   unsub.push(db.collection('eventos_publicos').doc(EV||'_').onSnapshot(s=>{D.ev=s.data()||{};D.ok.ev=1;cb(D);}));
   return D;
 }
@@ -478,7 +536,7 @@ function route(){
     if(r==='atletas'){if(!user){try{sessionStorage.setItem('jcnext',h);}catch(e){}return login();}if(!isVerified())return verifica();return atletas();}
     if(r.startsWith('atleta/'))return atleta(r.slice(7));
     if(r==='juez')return user?(isVerified()?(evRole()?(evPagado()?juez():bloqueado()):noAcceso()):verifica()):login();
-    if(r==='admin')return user?(isVerified()?(isEvAdmin()?(evPagado()?admin():pagoEvento()):noAcceso()):verifica()):login();
+    if(r==='admin'||r.startsWith('admin?')){const sec=(r.match(/[?&]sec=([^&]+)/)||[])[1];return user?(isVerified()?(isEvAdmin()?(evPagado()?admin(sec?decodeURIComponent(sec):''):pagoEvento()):noAcceso()):verifica()):login();}
     if(r==='pago')return user?(isEvAdmin()?pagoEvento():noAcceso()):login();
     if(r==='unirse'){if(!user){try{sessionStorage.setItem('jcnext',h);}catch(e){}return login();}if(!isVerified())return verifica();return unirse();}
     return publico();}
@@ -498,10 +556,10 @@ function route(){
 function landing(){
   setT('Competencias');
   app.innerHTML=nav()+`<div class="wrap">
-    <div class="hero brandhero"><img class="heroLogo" src="logo-ink.png?v=22" alt="ScoReps"><p class="brandline">Competencias · Ranking · Jueceo · Organización · Desempeño</p></div>
+    <div class="hero brandhero"><img class="heroLogo" src="logo-ink.png?v=25" alt="ScoReps"><p class="brandline">Competencias · Ranking · Jueceo · Organización · Desempeño</p></div>
     <div class="search"><input id="q" type="search" placeholder="Buscar competencia u organización" autocomplete="off" aria-label="Buscar competencia"></div>
     <div id="pl" class="plist"><p class="sub">Cargando competencias…</p></div>
-    ${user?'<p class="sub plfoot"><a href="#/eventos">← Volver a mis eventos</a></p>':'<p class="sub plfoot">¿Organizas una competencia? <a href="#/login"><b>Entra</b></a> o <a href="#/registro"><b>crea tu cuenta</b></a>.</p>'}
+    ${user?'<p class="sub plfoot"><a href="#/eventos">← Volver a mis competencias</a></p>':'<p class="sub plfoot">¿Organizas una competencia? <a href="#/login"><b>Entra</b></a> o <a href="#/registro"><b>crea tu cuenta</b></a>.</p>'}
     ${pie()}
   </div>`;
   const box=$('#pl'),norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
@@ -509,7 +567,7 @@ function landing(){
   const draw=()=>{
     if(!box)return;
     const q=norm($('#q').value.trim());
-    if(!all.length){box.innerHTML=empty('calendar','Aún no hay competencias activas','Cuando una organización active su evento, aparecerá aquí para todos.');return;}
+    if(!all.length){box.innerHTML=empty('calendar','Aún no hay competencias activas','Cuando una organización publique una competencia, aparecerá aquí para todos.');return;}
     const list=all.filter(e=>!q||norm(e.nombre).includes(q)||norm(e.orgNombre).includes(q));
     if(!list.length){box.innerHTML=empty('trophy','Sin coincidencias','Prueba con otro nombre de competencia u organización.');return;}
     box.innerHTML=`<p class="sub plcount">${list.length} competencia${list.length===1?'':'s'}</p>`+list.map(e=>`<a class="plcard" href="#/e/${encodeURIComponent(e.id)}/ranking">
@@ -532,17 +590,17 @@ function landing(){
   $('#q').oninput=draw;
   cargar();
 }
-function noAcceso(){app.innerHTML=nav()+`<div class="wrap"><h2>Sin acceso</h2><p class="sub">Tu cuenta no tiene permiso para esta sección del evento.</p></div>`;}
+function noAcceso(){app.innerHTML=nav()+`<div class="wrap"><h2>Sin acceso</h2><p class="sub">Tu cuenta no tiene permiso para esta sección de la competencia.</p></div>`;}
 
 // ---------- Páginas legales y soporte ----------
 const LEGAL={
   privacidad:{t:'Política de Privacidad',b:`
-    <p class="sub">Última actualización: 12 de diciembre de 2026.</p>
+    <p class="sub">Última actualización: 14 de diciembre de 2026.</p>
     <p>ScoReps es una aplicación para organizar competencias, registrar resultados y publicar rankings. Esta política explica qué datos usamos y cómo puedes solicitar su eliminación.</p>
     <h3>Datos que guardamos</h3>
     <ul>
       <li>Cuenta: nombre, correo y método de acceso (correo/contraseña o Google).</li>
-      <li>Organización y eventos: nombre, sede, descripción, logo, banner y correos de administradores y miembros.</li>
+      <li>Organización y competencias: nombre, deporte, sede, descripción, logo, banner y correos de administradores y miembros.</li>
       <li>Competencia: atletas, categorías, rutinas, resultados, tiempos, repeticiones, fotos y nombres de jueces.</li>
       <li>Solicitudes para unirse a una organización: nombre, correo, rol solicitado y mensaje opcional.</li>
       <li>Preferencias del dispositivo: vibración, sonido y animaciones, guardadas en tu navegador.</li>
@@ -551,16 +609,16 @@ const LEGAL={
     <h3>Para qué los usamos</h3>
     <ul>
       <li>Permitir el acceso a organizadores y jueces.</li>
-      <li>Operar el evento, calcular el ranking y mostrar resultados públicos.</li>
+      <li>Operar la competencia, calcular el ranking y mostrar resultados públicos.</li>
       <li>Responder dudas, recuperar accesos y proteger la cuenta.</li>
     </ul>
     <h3>Dónde se guardan</h3>
     <p>En Google Firebase (Authentication y Cloud Firestore), con acceso limitado por reglas de seguridad. No vendemos datos ni los usamos para publicidad.</p>
     <h3>Qué se publica</h3>
-    <p>El ranking público muestra nombre del evento, organización, logo, banner, nombres de atletas y resultados. El directorio de organizaciones muestra únicamente nombre, sede, logo y fecha de actualización. No se publican correos, administradores ni datos de pago.</p>
+    <p>El ranking público muestra nombre de la competencia, organización, logo, banner, nombres de atletas y resultados. El directorio de organizaciones muestra únicamente nombre, deporte, sede, logo y fecha de actualización. No se publican correos, administradores ni datos de pago.</p>
     <p>Las solicitudes para unirse a una organización solo las ven el solicitante y los administradores de esa organización.</p>
     <h3>Conservación y eliminación</h3>
-    <p>Conservamos los datos mientras la cuenta o el evento estén activos. Para eliminar tu cuenta o tus datos escribe a <b>${ADMIN_EMAIL}</b> o por WhatsApp al <b>${PAGO.whatsapp}</b> e indica el correo de tu cuenta. Podemos conservar resultados históricos sin datos de contacto para no romper rankings, salvo que pidas eliminarlos también.</p>
+    <p>Puedes eliminar tu cuenta desde <b>Mi perfil → Eliminar mi cuenta</b>. Se retirarán tus accesos y datos de perfil; los resultados finalizados se conservarán para no alterar rankings, pero se anonimizará el nombre del juez. No se borrarán las competencias ni los datos deportivos de la organización. Si eres el único administrador, agrega a otra persona antes de eliminarte. También puedes escribir a <b>${ADMIN_EMAIL}</b> para solicitar ayuda.</p>
     <h3>Menores de edad</h3>
     <p>Los organizadores deben contar con autorización de padres o tutores para registrar datos o fotos de menores de edad.</p>
     <h3>Derechos y cambios</h3>
@@ -568,30 +626,31 @@ const LEGAL={
     <p class="sub">Este documento es una base operativa y no sustituye asesoría legal profesional.</p>
   `},
   terminos:{t:'Términos de uso',b:`
-    <p class="sub">Última actualización: 12 de diciembre de 2026.</p>
+     <p class="sub">Última actualización: 14 de diciembre de 2026.</p>
     <p>Al usar ScoReps aceptas estos términos. Si no estás de acuerdo, no uses la aplicación.</p>
     <h3>Qué es ScoReps</h3>
-    <p>Es una herramienta para organizar competencias, capturar repeticiones y tiempos, calcular rankings y compartir resultados. No organiza el evento ni sustituye el criterio de los jueces.</p>
+    <p>Es una herramienta para organizar competencias, capturar repeticiones y tiempos, calcular rankings y compartir resultados. No organiza la competencia ni sustituye el criterio de los jueces.</p>
     <h3>Cuenta y seguridad</h3>
     <ul>
       <li>Debes dar datos correctos y mantener tu contraseña segura.</li>
       <li>No compartas tu cuenta; cada juez debe entrar con la suya.</li>
+      <li>Puedes eliminar tu cuenta desde el perfil; los resultados finalizados se anonimizan y los datos deportivos de la organización se conservan.</li>
       <li>Puedes reportar accesos o cargos que no reconozcas.</li>
     </ul>
     <h3>Responsabilidad del organizador</h3>
     <ul>
-      <li>El organizador responde por la información de su evento y de sus atletas.</li>
+      <li>El organizador responde por la información de su competencia y de sus atletas.</li>
       <li>Debe contar con autorización para usar nombres, fotos y datos de los participantes, especialmente de menores.</li>
       <li>No se permite publicar contenido ilegal, ofensivo o que infrinja derechos de terceros.</li>
     </ul>
     <h3>Pagos y activación</h3>
-    <p>El pago del evento es manual. El evento se activa cuando el administrador confirma el pago. El precio y los datos de transferencia se muestran en la pantalla de activación. Cualquier devolución o ajuste se acuerda directamente con el responsable del proyecto.</p>
+    <p>El pago de la competencia es manual. La competencia se activa cuando el administrador confirma el pago. El precio y los datos de transferencia se muestran en la pantalla de activación. Cualquier devolución o ajuste se acuerda directamente con el responsable del proyecto.</p>
     <h3>Disponibilidad</h3>
     <p>Buscamos que el servicio esté disponible, pero puede haber mantenimiento, fallos de internet o interrupciones de Firebase. Guarda respaldos de la información importante.</p>
     <h3>Uso aceptable</h3>
     <p>No intentes acceder a datos de otros, romper la seguridad, automatizar abusivamente el servicio ni usarlo para spam o actividades ilegales.</p>
     <h3>Contenido y propiedad</h3>
-    <p>La aplicación y su diseño pertenecen a ScoReps. Los datos, fotos y resultados de cada evento pertenecen a su organizador, que autoriza su publicación en el ranking cuando usa la app.</p>
+    <p>La aplicación y su diseño pertenecen a ScoReps. Los datos, fotos y resultados de cada competencia pertenecen a su organizador, que autoriza su publicación en el ranking cuando usa la app.</p>
     <h3>Límites de responsabilidad</h3>
     <p>ScoReps no responde por lesiones, decisiones deportivas, errores de captura de los jueces ni por la pérdida de información causada por fallos externos. El organizador debe verificar los resultados antes de premiar.</p>
     <h3>Cambios y contacto</h3>
@@ -605,11 +664,11 @@ function legal(k){
 }
 function soporte(){
   EV='';setT('Soporte');
-  const mail='mailto:'+ADMIN_EMAIL+'?subject='+encodeURIComponent('Soporte ScoReps')+'&body='+encodeURIComponent('Cuenta: \nEvento: \nDispositivo/navegador: \nQué pasó: \n');
-  const wa='https://wa.me/'+PAGO.whatsapp+'?text='+encodeURIComponent('Hola, necesito soporte con ScoReps.\nCuenta: \nEvento: \nQué pasó: ');
-  const del='mailto:'+ADMIN_EMAIL+'?subject='+encodeURIComponent('Eliminar mi cuenta de ScoReps')+'&body='+encodeURIComponent('Quiero eliminar mi cuenta y mis datos.\nCorreo de la cuenta: \nEventos u organizaciones que administro: \n');
+  const mail='mailto:'+ADMIN_EMAIL+'?subject='+encodeURIComponent('Soporte ScoReps')+'&body='+encodeURIComponent('Cuenta: \nCompetencia: \nDispositivo/navegador: \nQué pasó: \n');
+  const wa='https://wa.me/'+PAGO.whatsapp+'?text='+encodeURIComponent('Hola, necesito soporte con ScoReps.\nCuenta: \nCompetencia: \nQué pasó: ');
+  const del='mailto:'+ADMIN_EMAIL+'?subject='+encodeURIComponent('Eliminar mi cuenta de ScoReps')+'&body='+encodeURIComponent('Quiero eliminar mi cuenta y mis datos.\nCorreo de la cuenta: \nCompetencias u organizaciones que administro: \n');
   app.innerHTML=nav()+`<div class="wrap"><h2>Soporte</h2>
-    <p class="sub">Escríbenos con el correo de tu cuenta, el nombre del evento y una captura si es posible. Así podemos ayudarte más rápido.</p>
+    <p class="sub">Escríbenos con el correo de tu cuenta, el nombre de la competencia y una captura si es posible. Así podemos ayudarte más rápido.</p>
     <div class="desc"><b>Contacto</b><p>Correo: <b>${ADMIN_EMAIL}</b><br>WhatsApp: <b>${PAGO.whatsapp}</b></p></div>
     <div class="soplinks"><a class="btnlink" href="${mail}">Escribir por correo</a><a class="btnlink sec" href="${wa}" target="_blank" rel="noopener">Abrir WhatsApp</a></div>
     <h3 class="gt">Instalar en el teléfono</h3>
@@ -623,18 +682,18 @@ function soporte(){
     <h3 class="gt">Antes de escribir</h3>
     <ul class="plainlist">
       <li>El correo con el que entras a ScoReps.</li>
-      <li>El nombre exacto del evento.</li>
+      <li>El nombre exacto de la competencia.</li>
       <li>El teléfono o navegador que estás usando.</li>
       <li>Qué esperabas que pasara y qué pasó.</li>
     </ul>
     <h3 class="gt">Problemas comunes</h3>
-    <div class="desc"><b>No veo mi evento</b><p>Confirma que entraste con el correo correcto y que el evento está pagado y activo. Si eres juez, pide al organizador el enlace actualizado.</p></div>
+    <div class="desc"><b>No veo mi competencia</b><p>Confirma que entraste con el correo correcto y que la competencia está activa. Si eres juez, pide al organizador el enlace actualizado.</p></div>
     <div class="desc"><b>No puedo unirme como juez</b><p>El organizador debe activar “En vivo” y compartir el enlace de invitación. Si el enlace ya se cerró, pídele uno nuevo.</p></div>
     <div class="desc"><b>El ranking no cambia</b><p>Revisa tu conexión. Los conteos se guardan en el teléfono y se envían al volver la señal; el ranking puede tardar unos segundos.</p></div>
-    <div class="desc"><b>Pagos y activación</b><p>Los pagos son manuales. Envía tu comprobante por WhatsApp y el evento se activa al confirmarlo.</p></div>
+    <div class="desc"><b>Pagos y activación</b><p>Los pagos son manuales. Envía tu comprobante por WhatsApp y la competencia se activa al confirmarlo.</p></div>
     <h3 class="gt">Eliminar mi cuenta</h3>
-    <p class="sub">Puedes pedir la eliminación de tu cuenta y tus datos. Indica el correo de la cuenta y los eventos u organizaciones que administras. Algunos resultados históricos pueden conservarse sin datos de contacto para no romper rankings; dilo si también quieres eliminarlos.</p>
-    <a class="btnlink sec" href="${del}">Solicitar eliminación por correo</a>
+    <p class="sub">Puedes eliminar tu cuenta desde <b>Mi perfil</b>. Si la app no te deja porque eres el único administrador o tienes conteos abiertos, escribe a soporte para ayudarte a transferir o cerrar esos datos.</p>
+    <a class="btnlink sec" href="${del}">Necesito ayuda con la eliminación</a>
     <p class="sub" style="margin-top:16px">También puedes leer la <a href="#/privacidad"><b>Política de Privacidad</b></a> y los <a href="#/terminos"><b>Términos de uso</b></a>.</p>
     ${pie()}</div>`;
   const ib=$('#instalar');
@@ -650,7 +709,7 @@ const respaldar=async()=>{const o={fecha:new Date().toISOString()};
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:'application/json'}));a.download='respaldo-scoreps-'+o.fecha.slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove();toast('Respaldo descargado');};
 const reparaPublicos=async()=>{
   if(!isSuper())return;
-  if(!(await ask('Voy a preparar el ranking público de todos los eventos, publicar el directorio de organizaciones y quitar correos y listas antiguas de jueces. ¿Continuar?',{title:'Preparar datos públicos',ok:'Preparar'})))return;
+  if(!(await ask('Voy a preparar el ranking público de todas las competencias, publicar el directorio de organizaciones y quitar correos y listas antiguas de jueces. ¿Continuar?',{title:'Preparar datos públicos',ok:'Preparar'})))return;
   let n=0,no=0,nj=0;
   for(const e of MIS){
     try{await db.collection('eventos_publicos').doc(e.id).set(pubEv(e),{merge:true});n++;}catch(x){}
@@ -663,44 +722,46 @@ const reparaPublicos=async()=>{
     const s=await db.collection('jueces').get(),ds=s.docs.filter(d=>d.data().email);
     for(let i=0;i<ds.length;i+=400){const b=db.batch();ds.slice(i,i+400).forEach(d=>b.update(d.ref,{email:firebase.firestore.FieldValue.delete()}));await b.commit();}
   }catch(x){}
-  toast('Listo. '+n+' evento(s) públicos, '+no+' organización(es) publicadas y '+nj+' lista(s) antigua(s) de jueces limpiadas; correos de jueces eliminados.');
+  toast('Listo. '+n+' competencia(s) públicos, '+no+' organización(es) publicadas y '+nj+' lista(s) antigua(s) de jueces limpiadas; correos de jueces eliminados.');
 };
 function eventos(){
   EV='';ORG='';const sup=isSuper();
-  if(!sup&&!ORGS.length&&MIS.length===1&&!((MIS[0].admins||[]).includes(mail()))){const e=MIS[0];location.hash='#/e/'+e.id+'/juez';return;}
-  const soyOrg=ORGS.some(o=>(o.admins||[]).includes(mail()))||MIS.some(e=>(e.admins||[]).includes(mail()));
-  const guia=!sup&&(soyOrg||!MIS.length);
+  const puedeCrear=sup||ORGS.some(isOrgAdmin),guia=!sup&&(puedeCrear||(!MIS.length&&!ORGS.length));
   app.innerHTML=nav()+`<div class="wrap">
     ${verifyBanner()}
     <div id="pc"></div>
     ${ORGREQ.length?`<div class="desc"><b>${ORGREQ.length} solicitud${ORGREQ.length===1?'':'es'} para unirse</b><p>Hay jueces o administradores esperando respuesta para tus organizaciones.</p><a class="btnlink sec" href="#/organizaciones">Revisar solicitudes</a></div>`:''}
-    <div class="hrow"><h2>Mis eventos</h2>${ORGS.length?`<button class="mini" id="nev">${ic('plus')}Nuevo</button>`:''}</div>
-    <ul id="le"></ul>
-    ${!ORGS.length?`<div class="desc"><b>Falta tu organización</b><p>Todo evento pertenece a una organización. Crea la tuya o solicita unirte a una existente como juez o administrador.</p><a class="btnlink" href="#/organizaciones">${ic('building')}Ver organizaciones</a></div>`:''}
+    <div class="hrow"><h2>Mis competencias</h2>${puedeCrear?`<button class="mini" id="nev">${ic('plus')}Nueva competencia</button>`:''}</div>
+    <div id="le"></div>
+    ${!ORGS.length?`<div class="desc"><b>Falta tu organización</b><p>Toda competencia pertenece a una organización. Crea la tuya o solicita unirte a una existente como juez o administrador.</p><a class="btnlink" href="#/organizaciones">${ic('building')}Ver organizaciones</a></div>`:!puedeCrear?`<div class="desc"><b>Acceso de juez</b><p>Puedes participar en las competencias de tus organizaciones, pero solo sus administradores pueden crear o configurar competencias. Si necesitas gestionar competencias, solicita el rol de administrador.</p><a class="btnlink sec" href="#/organizaciones">Ver organizaciones</a></div>`:''}
     ${sup?`<details class="ad" id="toolsSec"><summary><h2>Superadministrador</h2></summary><div class="ab">
       <h3 class="gt">Respaldo</h3><button class="sec" id="resp">${ic('download')}Descargar respaldo completo</button>
       <h3 class="gt">Datos públicos</h3><p class="sub">Prepara el ranking público, publica el directorio de organizaciones y limpia correos y listas antiguas de jueces. Hazlo una vez después de actualizar.</p><button class="sec" id="rep">Preparar datos públicos</button>
-      <h3 class="gt">Datos anteriores</h3><select id="mgs">${MIS.map(e=>`<option value="${e.id}">${esc(e.nombre)}</option>`).join('')}</select><button class="sec" id="mig">Asignar los datos sin evento a este evento</button>
+      <h3 class="gt">Datos anteriores</h3><select id="mgs">${MIS.map(e=>`<option value="${e.id}">${esc(e.nombre)}</option>`).join('')}</select><button class="sec" id="mig">Asignar datos sin competencia a esta competencia</button>
     </div></details>`:''}
   </div>`;
   const pinta=()=>{
-    $('#le').innerHTML=MIS.map(e=>{
-      const soyAdmin=sup||(e.admins||[]).includes(mail()),rol=sup?'Superadministrador':soyAdmin?'Administrador':'Juez',org=ORGS.find(o=>o.id===e.organizacionId);
-      return `<li class="evcard"><a class="evl" href="#/e/${e.id}/${soyAdmin?'admin':'juez'}"><span class="evnm"><b>${esc(e.nombre)}</b><small>${org?esc(org.nombre)+' · ':''}${rol}</small></span><span class="evbadges">${estadoEv(e)}</span></a><button class="dots" data-menu="${e.id}" aria-label="Acciones de ${esc(e.nombre)}">⋯</button></li>`;
-    }).join('')||`<li class="plain">${empty('calendar','Aún no tienes eventos',ORGS.length?'Crea tu primer evento y comparte el ranking con tus atletas.':'Primero crea una organización para poder crear eventos.',ORGS.length?`<button class="sec" data-new>${ic('plus')}Crear evento</button>`:`<a class="btnlink" href="#/organizaciones">${ic('building')}Crear organización</a>`)}</li>`;
+    const render=e=>{
+      const soyAdmin=isEventAdmin(e),org=ORGS.find(o=>o.id===e.organizacionId);
+      return `<li class="evcard"><a class="evl" href="#/e/${e.id}/${soyAdmin?'admin':'juez'}"><span class="evnm"><b>${esc(e.nombre)}</b><small>${org?esc(org.nombre)+' · ':''}${soyAdmin?'Administrador':'Juez'}</small></span><span class="evbadges">${estadoEv(e)}</span></a><button class="dots" data-menu="${e.id}" aria-label="Acciones de ${esc(e.nombre)}">⋯</button></li>`;
+    };
+    const admin=MIS.filter(isEventAdmin),juez=MIS.filter(e=>!isEventAdmin(e));
+    const section=(title,desc,events)=>events.length?`<section class="evgroup"><h3>${esc(title)}</h3><p class="sub">${esc(desc)}</p><ul>${events.map(render).join('')}</ul></section>`:'';
+    const parts=section('Competencias que administro','Competencias de las organizaciones donde tienes permisos de administración.',admin)+section('Competencias de mis organizaciones','Competencias donde participas como juez.',juez);
+    $('#le').innerHTML=parts||`<div class="plain">${empty('calendar','Aún no tienes competencias',puedeCrear?'Crea una competencia desde una organización que administras.':'Cuando el administrador te asigne a una competencia de tu organización, aparecerá aquí.',puedeCrear?`<button class="sec" data-new>${ic('plus')}Crear competencia</button>`:`<a class="btnlink sec" href="#/organizaciones">${ic('building')}Ver organizaciones</a>`)}</div>`;
   };
   const items=e=>{
-    const soyAdmin=sup||(e.admins||[]).includes(mail()),pagado=e.pagado!==false,L=[
+    const soyAdmin=isEventAdmin(e),pagado=e.pagado!==false,L=[
       {k:'abrir',t:soyAdmin?'Abrir panel':'Juzgar',ic:'chev',fn:()=>location.hash='#/e/'+e.id+(soyAdmin?'/admin':'/juez')},
       {k:'qr',t:'Compartir ranking (QR)',ic:'qr',fn:()=>compartir(e.nombre||'Ranking',rankLink(e.id))},
       {k:'cp',t:'Copiar enlace del ranking',ic:'link',fn:()=>copyText(rankLink(e.id))}
     ];
     if(soyAdmin&&e.juezLink)L.push({k:'uj',t:'Copiar enlace para jueces',ic:'users',fn:()=>copyText(juezLink(e.id),'Enlace para jueces copiado')});
     if(soyAdmin)L.push({k:'live',t:e.juezLink?'Apagar En vivo':'Activar En vivo',ic:'timer',fn:async()=>{if(await cambiarVivo(e.id,e.juezLink!==true))pinta();}});
-    if(soyAdmin&&!pagado)L.push({k:'pg',t:'Activar / pagar evento',ic:'alert',fn:()=>location.hash='#/e/'+e.id+'/pago'});
-    if(sup&&!pagado)L.push({k:'ok',t:'Marcar como pagado',ic:'trophy',fn:async()=>{if(await ask('¿Marcar este evento como pagado y desbloquear su panel?',{title:'Marcar pagado',ok:'Marcar pagado'})){await cambiarPago(e.id,true);pinta();}}});
-    if(soyAdmin)L.push({k:'ed',t:'Editar evento',ic:'sliders',fn:()=>eventoModal({ev:e,onSaved:pinta})});
-    if(sup)L.push({sep:1},{k:'del',t:'Borrar evento',ic:'ban',danger:true,fn:async()=>{if(await borrarEvento(e.id))pinta();}});
+    if(soyAdmin&&!pagado)L.push({k:'pg',t:'Activar / pagar competencia',ic:'alert',fn:()=>location.hash='#/e/'+e.id+'/pago'});
+    if(sup&&!pagado)L.push({k:'ok',t:'Marcar como pagada',ic:'trophy',fn:async()=>{if(await ask('¿Marcar esta competencia como pagada y desbloquear su panel?',{title:'Marcar pagada',ok:'Marcar pagada'})){await cambiarPago(e.id,true);pinta();}}});
+    if(soyAdmin)L.push({k:'ed',t:'Editar competencia',ic:'sliders',fn:()=>eventoModal({ev:e,onSaved:pinta})});
+    if(sup)L.push({sep:1},{k:'del',t:'Borrar competencia',ic:'ban',danger:true,fn:async()=>{if(await borrarEvento(e.id))pinta();}});
     return L;
   };
   const pintaCk=()=>{
@@ -709,10 +770,10 @@ function eventos(){
     const hide=localStorage.getItem('jchide_'+mail())==='1',shared=localStorage.getItem('jcshare_'+mail())==='1';
     const paid=MIS.find(e=>e.pagado!==false);
     const pasos=[
-      {t:'Crea tu organización',d:'Agrupa tus eventos bajo tu marca.',done:ORGS.length>0,cta:'Crear',fn:()=>location.hash='#/organizaciones'},
-      {t:'Crea tu primer evento',d:'Ponle nombre y elige su organización.',done:MIS.length>0,cta:'Crear',fn:()=>eventoModal({onSaved:pinta})},
-      {t:'Activa el evento',d:'Completa el pago para abrir el panel y el ranking.',done:!!paid,cta:paid?'Ver panel':'Activar',fn:()=>{const e=paid||MIS.find(x=>x.pagado===false);if(!e)return;location.hash='#/e/'+e.id+(paid?'/admin':'/pago');}},
-      {t:'Comparte el ranking',d:'Manda el enlace o el QR a tus atletas.',done:!!paid&&shared,cta:'Compartir',fn:()=>{const e=paid||MIS[0];if(!e)return toast('Primero crea tu evento','err');compartir(e.nombre||'Ranking',rankLink(e.id),()=>{localStorage.setItem('jcshare_'+mail(),'1');pintaCk();});}}
+      {t:'Crea tu organización',d:'Agrupa tus competencias bajo tu marca.',done:ORGS.length>0,cta:'Crear',fn:()=>location.hash='#/organizaciones'},
+      {t:'Crea tu primera competencia',d:'Ponle nombre y elige su organización.',done:MIS.length>0,cta:'Crear',fn:()=>eventoModal({onSaved:pinta})},
+      {t:'Activa la competencia',d:'Completa el pago para abrir el panel y el ranking.',done:!!paid,cta:paid?'Ver panel':'Activar',fn:()=>{const e=paid||MIS.find(x=>x.pagado===false);if(!e)return;location.hash='#/e/'+e.id+(paid?'/admin':'/pago');}},
+      {t:'Comparte el ranking',d:'Manda el enlace o el QR a tus atletas.',done:!!paid&&shared,cta:'Compartir',fn:()=>{const e=paid||MIS[0];if(!e)return toast('Primero crea una competencia','err');compartir(e.nombre||'Ranking',rankLink(e.id),()=>{localStorage.setItem('jcshare_'+mail(),'1');pintaCk();});}}
     ];
     const hechos=pasos.filter(p=>p.done).length;
     if(hechos===pasos.length){box.innerHTML='';return;}
@@ -732,7 +793,7 @@ function eventos(){
   if(sup){
     const resp=$('#resp');if(resp)resp.onclick=respaldar;
     const rep=$('#rep');if(rep)rep.onclick=reparaPublicos;
-    const mig=$('#mig');if(mig)mig.onclick=async()=>{const sel=$('#mgs'),id=sel&&sel.value;if(!id)return toast('Crea primero un evento.','err');if(!(await ask('¿Asignar todos los atletas, categorías y resultados que no tienen evento al evento elegido?',{title:'Asignar datos anteriores',ok:'Asignar'})))return;let n=0;
+     const mig=$('#mig');if(mig)mig.onclick=async()=>{const sel=$('#mgs'),id=sel&&sel.value;if(!id)return toast('Crea primero una competencia.','err');if(!(await ask('¿Asignar todos los atletas, categorías y resultados que no tienen competencia a la competencia elegida?',{title:'Asignar datos anteriores',ok:'Asignar'})))return;let n=0;
       try{for(const c of ['atletas','pruebas','resultados']){const sn=await db.collection(c).get();const ds=sn.docs.filter(d=>!d.data().evento);for(let i=0;i<ds.length;i+=400){const b=db.batch();ds.slice(i,i+400).forEach(d=>b.update(d.ref,{evento:id}));await b.commit();n+=Math.min(400,ds.length-i);}}}catch(x){return toast('No se pudo asignar ('+(x.code||x.message)+').','err');}
       toast('Listo: '+n+' documentos asignados.');};
   }
@@ -748,6 +809,8 @@ async function resolverSolicitud(id,ok){
     if(r.rol==='admin')upd.admins=firebase.firestore.FieldValue.arrayUnion(r.email);
     try{await db.collection('organizaciones').doc(r.orgId).update(upd);}
     catch(x){return toast('No se pudo agregar el miembro ('+(x.code||x.message)+').','err');}
+    await cargaORGS();
+    await sincronizaMiembrosOrg(r.orgId,{silencioso:false});
   }
   const cambio={estado:ok?'aprobada':'rechazada',resuelto:Date.now(),resueltoPor:mail()};
   try{
@@ -770,11 +833,11 @@ function organizaciones(){
     <p class="sub">Busca una organización y envía una solicitud. Su administrador decidirá si entras como juez o administrador.</p>
     <div class="search"><input id="oq" type="search" placeholder="Buscar organización" autocomplete="off" aria-label="Buscar organización"></div>
     <div id="op" class="plist"><p class="sub">Cargando organizaciones…</p></div>
-    <p class="sub"><a href="#/eventos">Ver mis eventos</a></p></div>`;
+    <p class="sub"><a href="#/eventos">Ver mis competencias</a></p></div>`;
   const pinta=()=>{
     $('#lo').innerHTML=ORGS.map(o=>{
       const n=MIS.filter(e=>e.organizacionId===o.id).length;
-      return `<li class="evcard"><a class="evl" href="#/o/${o.id}"><span class="orgnm">${av(o.logo,'','data-tint')}<span class="evnm"><b>${esc(o.nombre)}</b><small>${esc(o.ubicacion||'Sin sede')} · ${n} evento(s)</small></span></span>${ic('chev')}</a><button class="dots" data-omenu="${o.id}" aria-label="Acciones de ${esc(o.nombre)}">⋯</button></li>`;
+      return `<li class="evcard"><a class="evl" href="#/o/${o.id}"><span class="orgnm">${av(o.logo,'','data-tint')}<span class="evnm"><b>${esc(o.nombre)}</b><small>${esc([o.deporte,o.ubicacion||'Sin sede'].filter(Boolean).join(' · '))} · ${n} competencia(s)</small></span></span>${ic('chev')}</a><button class="dots" data-omenu="${o.id}" aria-label="Acciones de ${esc(o.nombre)}">⋯</button></li>`;
     }).join('')||`<li class="plain">${empty('building','Aún no tienes organizaciones','Crea la tuya o busca una abajo para solicitar ingreso.',`<button class="sec" data-onew>${ic('plus')}Crear organización</button>`)}</li>`;
   };
   const items=o=>{
@@ -792,12 +855,12 @@ function organizaciones(){
   const drawP=()=>{
     const box=$('#op');if(!box)return;
     const q=norm(($('#oq')&&$('#oq').value)||''),mine=new Set(ORGS.map(o=>o.id));
-    const list=ORGSPUB.filter(o=>!mine.has(o.id)&&(!q||norm(o.nombre).includes(q)||norm(o.ubicacion).includes(q)));
+    const list=ORGSPUB.filter(o=>!mine.has(o.id)&&(!q||norm(o.nombre).includes(q)||norm(o.ubicacion).includes(q)||norm(o.deporte).includes(q)));
     if(!list.length){
       box.innerHTML=ORGSPUB.length?empty('search','Sin coincidencias','Prueba con otro nombre o sede.'):`<div class="desc"><b>Aún no hay organizaciones para mostrar</b><p>Si eres administrador de una organización existente, abre su ficha y guarda los cambios para publicarla aquí.</p></div>`;
       return;
     }
-    box.innerHTML=list.map(o=>`<div class="plcard"><span class="plav">${o.logo?`<img class="av" data-tint src="${esc(o.logo)}" alt="">`:`<span class="plph">${ic('building')}</span>`}</span><span class="pltx"><b>${esc(o.nombre||'Organización')}</b><small>${esc(o.ubicacion||'Sin sede')}</small></span><button class="sec mini" data-join="${o.id}">Solicitar</button></div>`).join('');
+    box.innerHTML=list.map(o=>`<div class="plcard"><span class="plav">${o.logo?`<img class="av" data-tint src="${esc(o.logo)}" alt="">`:`<span class="plph">${ic('building')}</span>`}</span><span class="pltx"><b>${esc(o.nombre||'Organización')}</b><small>${esc([o.deporte,o.ubicacion||'Sin sede'].filter(Boolean).join(' · '))}</small></span><button class="sec mini" data-join="${o.id}">Solicitar</button></div>`).join('');
   };
   pinta();pintaReq();drawP();
   Promise.all([cargaORGSPUB(),cargaSolicitudes()]).then(()=>{if(!$('#reqs'))return;pintaReq();drawP();}).catch(()=>{});
@@ -846,43 +909,45 @@ function organizacion(){
   EV='';const sup=isSuper();
   const o=ORGS.find(x=>x.id===ORG);
   if(!o){app.innerHTML=nav()+`<div class="wrap"><h2>Organización</h2><p class="sub">No encuentro esta organización o no tienes acceso.</p><p class="sub"><a href="#/organizaciones">Volver a mis organizaciones</a></p></div>`;return;}
-  const adm=sup||(o.admins||[]).includes(mail());
+  const adm=isOrgAdmin(o);
   const evs0=MIS.filter(e=>e.organizacionId===ORG),porPagar=evs0.filter(e=>e.pagado===false).length;
   app.innerHTML=nav()+`<div class="wrap">
-    <div class="hero">${av(o.logo,'lg','data-tint')}<div><h2>${esc(o.nombre)}</h2><div class="tags">${[o.ubicacion].filter(Boolean).map(x=>`<span class="tag lt">${esc(x)}</span>`).join('')}</div></div>${adm?`<button class="dots" id="orgMenu" aria-label="Acciones de la organización">⋯</button>`:''}</div>
+    <div class="hero">${av(o.logo,'lg','data-tint')}<div><h2>${esc(o.nombre)}</h2><div class="tags">${[o.deporte,o.ubicacion].filter(Boolean).map(x=>`<span class="tag lt">${esc(x)}</span>`).join('')}</div></div>${adm?`<button class="dots" id="orgMenu" aria-label="Acciones de la organización">⋯</button>`:''}</div>
     ${o.descripcion?`<p class="desc">${esc(o.descripcion)}</p>`:''}
-    <div class="hrow"><h2>Eventos</h2>${adm?`<button class="mini" id="nev">${ic('plus')}Nuevo</button>`:''}</div>
-    <p class="sub">${evs0.length} evento(s)${porPagar?' · <b style="color:var(--wine)">'+porPagar+' por pagar</b>':''}</p><ul id="le"></ul>
+    <div class="hrow"><h2>Competencias</h2>${adm?`<div class="row"><button class="sec mini" id="syncOrg">${ic('users')}Actualizar acceso de jueces</button><button class="mini" id="nev">${ic('plus')}Nueva</button></div>`:''}</div>
+    <p class="sub">${evs0.length} competencia(s)${porPagar?' · <b style="color:var(--wine)">'+porPagar+' por pagar</b>':''}${adm?' · Los miembros de esta organización reciben acceso a sus competencias.':''}</p><ul id="le"></ul>
     <div id="osolic"></div>
-    <p class="sub"><a href="#/organizaciones">← Mis organizaciones</a> · <a href="#/eventos">Mis eventos</a></p></div>`;
+    <p class="sub"><a href="#/organizaciones">← Mis organizaciones</a> · <a href="#/eventos">Mis competencias</a></p></div>`;
   const pinta=()=>{
     const evs=MIS.filter(e=>e.organizacionId===ORG);
     $('#le').innerHTML=evs.map(e=>{
-      const soyAdmin=sup||(e.admins||[]).includes(mail());
+      const soyAdmin=isEventAdmin(e);
       return `<li class="evcard"><a class="evl" href="#/e/${e.id}/${soyAdmin?'admin':'juez'}"><span class="evnm"><b>${esc(e.nombre)}</b><small>${soyAdmin?'Administrador':'Juez'}</small></span><span class="evbadges">${estadoEv(e)}</span></a><button class="dots" data-menu="${e.id}" aria-label="Acciones de ${esc(e.nombre)}">⋯</button></li>`;
-    }).join('')||`<li class="plain">${empty('calendar','Aún no hay eventos','Crea el primero y compártelo con tus atletas.',adm?`<button class="sec" data-new>${ic('plus')}Crear evento</button>`:'')}</li>`;
+    }).join('')||`<li class="plain">${empty('calendar','Aún no hay competencias',adm?'Crea la primera y compártela con tus atletas.':'Si esta organización ya tiene competencias, pide a su administrador que actualice el acceso a ellas.',adm?`<button class="sec" data-new>${ic('plus')}Crear competencia</button>`:'')}</li>`;
   };
   const items=e=>{
-    const soyAdmin=sup||(e.admins||[]).includes(mail()),pagado=e.pagado!==false,L=[
+    const soyAdmin=isEventAdmin(e),pagado=e.pagado!==false,L=[
       {k:'abrir',t:soyAdmin?'Abrir panel':'Juzgar',ic:'chev',fn:()=>location.hash='#/e/'+e.id+(soyAdmin?'/admin':'/juez')},
       {k:'qr',t:'Compartir ranking (QR)',ic:'qr',fn:()=>compartir(e.nombre||'Ranking',rankLink(e.id))},
       {k:'cp',t:'Copiar enlace del ranking',ic:'link',fn:()=>copyText(rankLink(e.id))}
     ];
     if(soyAdmin&&e.juezLink)L.push({k:'uj',t:'Copiar enlace para jueces',ic:'users',fn:()=>copyText(juezLink(e.id),'Enlace para jueces copiado')});
     if(soyAdmin)L.push({k:'live',t:e.juezLink?'Apagar En vivo':'Activar En vivo',ic:'timer',fn:async()=>{if(await cambiarVivo(e.id,e.juezLink!==true))route();}});
-    if(soyAdmin&&!pagado)L.push({k:'pg',t:'Activar / pagar evento',ic:'alert',fn:()=>location.hash='#/e/'+e.id+'/pago'});
-    if(sup&&!pagado)L.push({k:'ok',t:'Marcar como pagado',ic:'trophy',fn:async()=>{if(await ask('¿Marcar este evento como pagado y desbloquear su panel?',{title:'Marcar pagado',ok:'Marcar pagado'})){await cambiarPago(e.id,true);route();}}});
-    if(soyAdmin)L.push({k:'ed',t:'Editar evento',ic:'sliders',fn:()=>eventoModal({ev:e,onSaved:()=>route()})});
-    if(sup)L.push({sep:1},{k:'del',t:'Borrar evento',ic:'ban',danger:true,fn:async()=>{if(await borrarEvento(e.id))route();}});
+    if(soyAdmin&&!pagado)L.push({k:'pg',t:'Activar / pagar competencia',ic:'alert',fn:()=>location.hash='#/e/'+e.id+'/pago'});
+    if(sup&&!pagado)L.push({k:'ok',t:'Marcar como pagada',ic:'trophy',fn:async()=>{if(await ask('¿Marcar esta competencia como pagada?',{title:'Marcar pagada',ok:'Marcar pagada'})){await cambiarPago(e.id,true);route();}}});
+    if(soyAdmin)L.push({k:'ed',t:'Editar competencia',ic:'sliders',fn:()=>eventoModal({ev:e,onSaved:()=>route()})});
+    if(sup)L.push({sep:1},{k:'del',t:'Borrar competencia',ic:'ban',danger:true,fn:async()=>{if(await borrarEvento(e.id))route();}});
     return L;
   };
   pinta();
+  if(adm)sincronizaMiembrosOrg(ORG).then(async changed=>{if(changed&&location.hash==='#/o/'+ORG){await cargaTodo();route();}});
   const os=$('#osolic');
   if(os&&adm){
     const rs=ORGREQ.filter(r=>r.orgId===ORG);
     os.innerHTML=rs.length?`<h2>Solicitudes pendientes <span class="tag">${rs.length}</span></h2><ul>${rs.map(r=>solicItem(r,true)).join('')}</ul>`:'';
   }
   const nev=$('#nev');if(nev)nev.onclick=()=>eventoModal({orgId:ORG,onSaved:()=>route()});
+  const sync=$('#syncOrg');if(sync)sync.onclick=async()=>{sync.disabled=true;sync.textContent='Actualizando…';await sincronizaMiembrosOrg(ORG,{silencioso:false});await cargaTodo();route();};
   const om=$('#orgMenu');
   if(om)om.onclick=()=>{
     const it=[{k:'ed',t:'Editar organización',ic:'sliders',fn:()=>orgModal({org:o,onSaved:()=>route()})}];
@@ -897,16 +962,16 @@ function organizacion(){
 }
 function unirse(){
   const ui=()=>$('#ui');
-  app.innerHTML=nav()+`<div class="wrap" id="ui"><p class="sub">Cargando evento…</p></div>`;
+  app.innerHTML=nav()+`<div class="wrap" id="ui"><p class="sub">Cargando competencia…</p></div>`;
   db.collection('eventos_publicos').doc(EV).get().then(s=>{
-    if(!s.exists){ui().innerHTML='<h2>Enlace no válido</h2><p class="sub">Este evento no existe o fue borrado.</p>';return;}
-    const e=s.data(),nombre=esc(e.nombre||'Evento');
-    if(e.pagado===false){ui().innerHTML=`<h2>${nombre}</h2><p class="sub">El organizador todavía no ha activado este evento. Vuelve a abrir el enlace cuando esté activo.</p>`;return;}
-    if(e.juezLink!==true){ui().innerHTML=`<h2>${nombre}</h2><p class="sub">El organizador aún no abrió el registro de jueces para este evento. Pídele el enlace bueno.</p>`;return;}
+    if(!s.exists){ui().innerHTML='<h2>Enlace no válido</h2><p class="sub">Este competencia no existe o fue borrado.</p>';return;}
+    const e=s.data(),nombre=esc(e.nombre||'Competencia');
+    if(e.pagado===false){ui().innerHTML=`<h2>${nombre}</h2><p class="sub">El organizador todavía no ha activado esta competencia. Vuelve a abrir el enlace cuando esté activo.</p>`;return;}
+    if(e.juezLink!==true){ui().innerHTML=`<h2>${nombre}</h2><p class="sub">El organizador aún no abrió el registro de jueces para esta competencia. Pídele el enlace bueno.</p>`;return;}
     const soy=MIS.some(x=>x.id===EV);
     ui().innerHTML=`<h2>${nombre}</h2>
       <div class="desc"><b>Invitación para jueces</b><p>Al unirte podrás capturar repeticiones y tiempos de los atletas. Entrarás con tu cuenta de ScoReps.</p></div>
-      ${soy?'<p class="sub">Ya estás asignado a este evento.</p><button id="uj">Ir a juzgar</button>':'<button id="uj">Unirme como juez</button>'}
+      ${soy?'<p class="sub">Ya estás asignado a esta competencia.</p><button id="uj">Ir a juzgar</button>':'<button id="uj">Unirme como juez</button>'}
       <p class="sub"><a href="#/e/${EV}/ranking">Ver ranking público</a></p>`;
     const b=$('#uj');
     b.onclick=async()=>{
@@ -919,30 +984,30 @@ function unirse(){
       }catch(x){b.disabled=false;b.textContent='Unirme como juez';return toast('No se pudo unir ('+(x.code||x.message)+'). Puede que el registro esté cerrado.','err');}
       await cargaTodo();location.hash='#/e/'+EV+'/juez';
     };
-  }).catch(()=>{ui().innerHTML='<h2>Enlace no válido</h2><p class="sub">No se pudo leer el evento. Revisa tu conexión.</p>';});
+  }).catch(()=>{ui().innerHTML='<h2>Enlace no válido</h2><p class="sub">No se pudo leer la competencia. Revisa tu conexión.</p>';});
 }
-function bloqueado(){app.innerHTML=nav()+`<div class="wrap"><h2>Evento pendiente</h2><p class="sub">Este evento todavía no está activo. El organizador debe completar el pago para desbloquearlo.</p><p class="sub"><a href="#/eventos">Volver a mis eventos</a></p></div>`;}
+function bloqueado(){app.innerHTML=nav()+`<div class="wrap"><h2>Competencia pendiente</h2><p class="sub">Esta competencia todavía no está activa. El organizador debe completar el pago para desbloquearla.</p><p class="sub"><a href="#/eventos">Volver a mis competencias</a></p></div>`;}
 function pagoEvento(){
   const e=MIS.find(x=>x.id===EV)||{},sup=isSuper(),pagado=e.pagado!==false,est=(e.pago&&e.pago.estado)||'pendiente',org=ORGS.find(x=>x.id===e.organizacionId);
   const PG=(typeof PAGO!=='undefined')?PAGO:{};
   const precio=PG.precio>0?'$'+PG.precio+' '+(PG.moneda||'MXN'):'Por definir';
   const datos=PG.clabe?`<div class="desc"><b>Transferencia</b><p>Banco: ${esc(PG.banco||'')}<br>CLABE: ${esc(PG.clabe)}<br>Titular: ${esc(PG.titular||'')}</p></div>`:'<p class="sub">Pide los datos de pago por WhatsApp.</p>';
   app.innerHTML=nav()+`<div class="wrap"><div class="evt">${esc(e.nombre||'')}</div>${org?`<p class="sub">Organización: <b>${esc(org.nombre)}</b></p>`:''}
-    ${pagado?`<div class="hero"><div><h2>Evento activo</h2><p class="sub">El panel de administración está desbloqueado.</p></div></div><button id="ir">Ir al panel</button>`
-    :`<h2>Activar evento</h2><p class="sub">Para crear rutinas, atletas y jueces, activa este evento.</p>
-      <div class="kp"><div class="big"><b>${precio}</b><span>por evento</span></div></div>
+    ${pagado?`<div class="hero"><div><h2>Competencia activa</h2><p class="sub">El panel de administración está desbloqueado.</p></div></div><button id="ir">Ir al panel</button>`
+    :`<h2>Activar competencia</h2><p class="sub">Para crear rutinas, atletas y jueces, activa esta competencia.</p>
+      <div class="kp"><div class="big"><b>${precio}</b><span>por competencia</span></div></div>
       <div class="desc"><b>Incluye</b><p>Ranking público en vivo · contador de repeticiones y tiempos para jueces · cálculo automático del ranking · perfiles de atletas y jueces · exportación a Excel.</p></div>
       ${datos}${PG.clabe?`<button class="sec" id="cc">Copiar datos de pago</button>`:''}<p class="sub">${esc(PG.nota||'')}</p>
       ${PG.whatsapp?`<button id="wa">Enviar comprobante por WhatsApp</button>`:''}
-      ${est==='revision'?'<p class="sub"><b>Comprobante en revisión.</b> El evento se activará al confirmar el pago; vuelve a entrar en un rato.</p>':'<button id="av" class="sec">Ya transferí</button>'}
-      ${sup?'<button id="ok">Marcar como pagado</button>':''}`}
-    <p class="sub"><a href="#/e/${EV}/ranking">Ver ranking público</a>${org?` · <a href="#/o/${org.id}">Mi organización</a>`:''} · <a href="#/eventos">Mis eventos</a></p></div>`;
+      ${est==='revision'?'<p class="sub"><b>Comprobante en revisión.</b> La competencia se activará al confirmar el pago; vuelve a entrar en un rato.</p>':'<button id="av" class="sec">Ya transferí</button>'}
+      ${sup?'<button id="ok">Marcar como pagada</button>':''}`}
+    <p class="sub"><a href="#/e/${EV}/ranking">Ver ranking público</a>${org?` · <a href="#/o/${org.id}">Mi organización</a>`:''} · <a href="#/eventos">Mis competencias</a></p></div>`;
   const q=(s,f)=>{const x=$(s);if(x)x.onclick=f;};
   q('#ir',()=>location.hash='#/e/'+EV+'/admin');
-  q('#wa',()=>{const t=encodeURIComponent('Quiero pagar el evento '+(e.nombre||'')+(org?' de '+org.nombre:'')+' ('+precio+'). Envío mi comprobante.');window.open('https://wa.me/'+PG.whatsapp+'?text='+t,'_blank');});
-  q('#cc',()=>{const txt='Banco: '+(PG.banco||'')+'\nCLABE: '+(PG.clabe||'')+'\nTitular: '+(PG.titular||'')+'\nConcepto: '+(e.nombre||'evento')+(org?' ('+org.nombre+')':'');copyText(txt,'Datos de pago copiados','Copiar datos de pago');});
-  q('#av',async()=>{try{await db.collection('eventos').doc(EV).update({pago:{estado:'revision',fecha:Date.now(),por:mail()}});}catch(x){return toast('No se pudo avisar ('+(x.code||x.message)+').','err');}await cargaTodo();toast('Aviso enviado. El evento se activará al confirmar el pago.');route();});
-  q('#ok',async()=>{if(!(await ask('¿Marcar como pagado?',{title:'Marcar pagado',ok:'Marcar pagado'})))return;
+  q('#wa',()=>{const t=encodeURIComponent('Quiero pagar la competencia '+(e.nombre||'')+(org?' de '+org.nombre:'')+' ('+precio+'). Envío mi comprobante.');window.open('https://wa.me/'+PG.whatsapp+'?text='+t,'_blank');});
+  q('#cc',()=>{const txt='Banco: '+(PG.banco||'')+'\nCLABE: '+(PG.clabe||'')+'\nTitular: '+(PG.titular||'')+'\nConcepto: '+(e.nombre||'competencia')+(org?' ('+org.nombre+')':'');copyText(txt,'Datos de pago copiados','Copiar datos de pago');});
+  q('#av',async()=>{try{await db.collection('eventos').doc(EV).update({pago:{estado:'revision',fecha:Date.now(),por:mail()}});}catch(x){return toast('No se pudo avisar ('+(x.code||x.message)+').','err');}await cargaTodo();toast('Aviso enviado. La competencia se activará al confirmar el pago.');route();});
+  q('#ok',async()=>{if(!(await ask('¿Marcar como pagada?',{title:'Marcar pagada',ok:'Marcar pagada'})))return;
     if(await cambiarPago(EV,true))route();});
 }
 
@@ -960,16 +1025,16 @@ const googleEntrar=async erSel=>{
 };
 const GIC='<svg class="gicon" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>';
 function login(){
-  const pend=(()=>{try{return sessionStorage.getItem('jcnext')?'<p class="sub">Al entrar volverás a la invitación del evento.</p>':'';}catch(e){return'';}})();
+  const pend=(()=>{try{return sessionStorage.getItem('jcnext')?'<p class="sub">Al entrar volverás a la invitación de la competencia.</p>':'';}catch(e){return'';}})();
   let rec='';try{rec=sessionStorage.getItem('jcerr')||'';sessionStorage.removeItem('jcerr');}catch(e){}
-  app.innerHTML=nav()+`<div class="wrap"><img class="authlogo" src="logo-ink.png?v=22" alt="ScoReps"><h2>Entrar</h2>${pend}<input id="em" type="email" placeholder="Correo" autocomplete="username"><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password"><button id="go">Entrar</button><p class="sub"><a href="#" id="olv">Olvidé mi contraseña</a></p><p class="err" id="er">${esc(rec)}</p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Continuar con Google</button><p class="sub">¿No tienes cuenta? <a href="#/registro"><b>Crear cuenta</b></a></p></div>`;
+  app.innerHTML=nav()+`<div class="wrap"><img class="authlogo" src="logo-ink.png?v=25" alt="ScoReps"><h2>Entrar</h2>${pend}<input id="em" type="email" placeholder="Correo" autocomplete="username"><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password"><button id="go">Entrar</button><p class="sub"><a href="#" id="olv">Olvidé mi contraseña</a></p><p class="err" id="er">${esc(rec)}</p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Continuar con Google</button><p class="sub">¿No tienes cuenta? <a href="#/registro"><b>Crear cuenta</b></a></p></div>`;
   $('#gg').onclick=()=>googleEntrar('#er');
   $('#go').onclick=()=>auth.signInWithEmailAndPassword($('#em').value.trim().toLowerCase(),$('#pw').value).catch(e=>$('#er').textContent=errAuth(e));
   $('#olv').onclick=async e=>{e.preventDefault();const em=($('#em').value||'').trim().toLowerCase();if(!em)return $('#er').textContent='Escribe tu correo arriba y vuelve a tocar.';try{await auth.sendPasswordResetEmail(em);$('#er').textContent='Te envié un correo para cambiar tu contraseña.';}catch(x){$('#er').textContent=errAuth(x);}};
 }
 function registro(){
-  const pend=(()=>{try{return sessionStorage.getItem('jcnext')?'<p class="sub">Al crear tu cuenta volverás a la invitación del evento.</p>':'';}catch(e){return'';}})();
-  app.innerHTML=nav()+`<div class="wrap"><img class="authlogo" src="logo-ink.png?v=22" alt="ScoReps"><h2>Crear cuenta</h2><p class="sub">Para organizadores y jueces. Con Google entras ya verificado; con correo te enviaremos un enlace y la app se activará sola al confirmarlo.</p>${pend}<input id="rn" placeholder="Tu nombre" autocomplete="name"><input id="re" type="email" placeholder="Correo" autocomplete="email"><input id="rp" type="password" placeholder="Contraseña (mínimo 6)" autocomplete="new-password"><input id="rp2" type="password" placeholder="Repite la contraseña" autocomplete="new-password"><label class="chk"><input type="checkbox" id="rok"> Acepto los <a href="#/terminos" target="_blank" rel="noopener">Términos de uso</a> y la <a href="#/privacidad" target="_blank" rel="noopener">Política de Privacidad</a>.</label><button id="rg">Crear cuenta</button><p class="err" id="rer"></p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Crear cuenta con Google</button><p class="sub">¿Ya tienes cuenta? <a href="#/login"><b>Entrar</b></a></p></div>`;
+  const pend=(()=>{try{return sessionStorage.getItem('jcnext')?'<p class="sub">Al crear tu cuenta volverás a la invitación de la competencia.</p>':'';}catch(e){return'';}})();
+  app.innerHTML=nav()+`<div class="wrap"><img class="authlogo" src="logo-ink.png?v=25" alt="ScoReps"><h2>Crear cuenta</h2><p class="sub">Para organizadores y jueces. Con Google entras ya verificado; con correo te enviaremos un enlace y la app se activará sola al confirmarlo.</p>${pend}<input id="rn" placeholder="Tu nombre" autocomplete="name"><input id="re" type="email" placeholder="Correo" autocomplete="email"><input id="rp" type="password" placeholder="Contraseña (mínimo 6)" autocomplete="new-password"><input id="rp2" type="password" placeholder="Repite la contraseña" autocomplete="new-password"><label class="chk"><input type="checkbox" id="rok"> Acepto los <a href="#/terminos" target="_blank" rel="noopener">Términos de uso</a> y la <a href="#/privacidad" target="_blank" rel="noopener">Política de Privacidad</a>.</label><button id="rg">Crear cuenta</button><p class="err" id="rer"></p><div class="or"><span>o</span></div><button class="sec gbtn" id="gg">${GIC}Crear cuenta con Google</button><p class="sub">¿Ya tienes cuenta? <a href="#/login"><b>Entrar</b></a></p></div>`;
   $('#gg').onclick=()=>{if(!$('#rok').checked)return $('#rer').textContent='Marca que aceptas los términos y la privacidad.';googleEntrar('#rer');};
   $('#rg').onclick=async()=>{
     const n=$('#rn').value.trim(),em=$('#re').value.trim().toLowerCase(),p=$('#rp').value,p2=$('#rp2').value,er=$('#rer');
@@ -984,39 +1049,48 @@ function registro(){
   };
 }
 
-function admin(){
+function admin(seccionInicial=''){
   let ed=null,eda=null,DD=null,rc=null;
   const ev=MIS.find(x=>x.id===EV)||{},org=ORGS.find(o=>o.id===ev.organizacionId);
   const sec=(id,t,b,open)=>`<details class="ad" id="${id}"${open?' open':''}><summary><h2>${t}</h2></summary><div class="ab">${b}</div></details>`;
   app.innerHTML=nav()+`<div class="wrap">
-    <div class="evt">${esc(ev.nombre||'Panel del evento')}</div>
-    <p class="sub">${org?esc(org.nombre)+' · ':''}Administración del evento</p>`
-   +sec('se','Evento e invitación de jueces',`<form id="fev">
+    <div class="evt">${esc(ev.nombre||'Panel de la competencia')}</div>
+    <p class="sub">${org?esc(org.nombre)+' · ':''}Administración de la competencia</p>`
+   +sec('se','Competencia e invitación de jueces',`<form id="fev">
       <label class="chk"><input type="checkbox" name="jl"> Permitir que los jueces se unan con el enlace</label>
       <p class="sub">Comparte el enlace con tus jueces. Al abrirlo, cada uno entra con su cuenta y se agrega solo, sin que escribas correos.</p>
       <button type="button" class="sec" id="cjl">${ic('link')}Copiar enlace para jueces</button>
       <div class="lab">Banner del ranking (opcional)</div>
       ${fpHTML('banner')}
-      <button>Guardar evento</button>
+      <button>Guardar competencia</button>
     </form>`,1)
-   +sec('sa','Atletas',`<form id="fa"><div class="row"><input name="n" placeholder="Nombre" required><select name="c" id="ac"></select></div><div class="row"><input name="l" placeholder="De dónde es"><input name="g" placeholder="Club / gym"><input name="e" type="number" min="1" placeholder="Edad"></div><textarea name="d" rows="2" placeholder="Descripción (opcional)"></textarea>${fpHTML()}<button id="gat">Guardar atleta</button></form><ul id="la"></ul>`)
-   +sec('sp','Categorías',`<form id="fp"><input name="n" placeholder="Nombre de la categoría" required><select name="pun"><option value="reps">Puntuación por repeticiones (1 punto por repetición)</option><option value="pct">Puntuación por porcentaje (100 = rutina completa)</option></select><div id="bl"></div><button type="button" id="ab" class="sec">${ic('plus')}Agregar bloque</button><button id="gpr">Guardar categoría</button></form><ul id="lp"></ul>`)
+   +sec('sa','Atletas',`<form id="fa"><div class="row"><input name="n" placeholder="Nombre" required><select name="c" id="ac"></select></div><div class="teamBox" id="teamBox" hidden><div class="lab">Clave / nombre del equipo</div><input name="equipo" id="eqkey" list="teamKeys" placeholder="Ej. Pareja 1"><datalist id="teamKeys"></datalist><p class="sub">Escribe la misma clave para cada integrante. Solo se asociarán atletas de la misma competencia y categoría.</p></div><div class="row"><input name="l" placeholder="De dónde es"><input name="g" placeholder="Club / gym"><input name="e" type="number" min="1" placeholder="Edad"></div><textarea name="d" rows="2" placeholder="Descripción (opcional)"></textarea>${fpHTML()}<button id="gat">Guardar atleta</button></form><div id="teamStatus"></div><ul id="la"></ul>`)
+    +sec('sp','Categorías',`<form id="fp"><input name="n" placeholder="Nombre de la categoría" required><select name="pun" id="punSel"><option value="reps">Puntuación por repeticiones (1 punto por repetición)</option><option value="pct">Puntuación por porcentaje (100 = rutina completa)</option><option value="maxreps">Max Reps · gana quien haga más repeticiones</option><option value="maxtime">Max Time · gana quien sostenga más segundos</option></select><p class="sub" id="modehelp">Para Max Reps y Max Time define un solo movimiento; no se usan etapas.</p><div class="lab">Atletas que compiten juntos</div><input name="tamEquipo" type="number" min="1" max="100" step="1" value="1"><p class="sub">1 = individual · 2 = parejas · 3 = tríos · 4 = cuartetos. También puedes indicar otro tamaño de equipo.</p><div id="blocksBox"><div id="bl"></div><button type="button" id="ab" class="sec">${ic('plus')}Agregar etapa</button></div><div id="maxBox" hidden><div class="lab">Movimiento a medir</div><input name="maxMov" placeholder="Ej. Pull Ups" autocomplete="off"><p class="sub">Escribe solo el movimiento. El juez contará repeticiones (Max Reps) o segundos (Max Time) hasta terminarlo.</p></div>
+      <details class="ad toolsec"><summary><h3>Herramientas de puntuación</h3><small>Castigos, isométricos y repeticiones nulas</small></summary><div class="ab">
+        <label class="chk"><input type="checkbox" name="nulasResta"> Cada repetición nula resta un punto</label>
+        <div class="lab">Segundos mínimos para validar un isométrico</div><input name="isoMinSeg" type="number" min="0" step="0.5" value="0"><p class="sub">0 = el atleta debe completar todo el tiempo indicado. Con un mínimo, si el juez corta después de ese tiempo continuo, se cuenta como válido y se avanza; si corta antes, no suma y el siguiente intento empieza desde cero.</p>
+        <label class="chk"><input type="checkbox" name="penalizaIso"> Aplicar castigo cuando se rompe un isométrico</label><input name="castigoIso" placeholder="Ejemplo: Burpees 5"><p class="sub">Escriba el castigo como una rutina: “Burpees 5” o “Plancha 10s”. También puede definir un castigo distinto por ejercicio con “/”, por ejemplo: “L-sit 20s / Burpees 5”; el específico tiene prioridad sobre el castigo general.</p>
+      </div></details><button id="gpr">Guardar categoría</button></form><ul id="lp"></ul>`)
    +sec('sr','Resultados',`<button class="sec" id="exp">${ic('download')}Exportar a Excel</button><div class="chips" id="rch"></div><ul id="lr"></ul>`)
-   +sec('sj','Jueces',`<p class="sub">Solo el administrador de la organización ve esta lista. Se arma con los conteos registrados en este evento, sin exponer correos.</p><ul id="lj"></ul>`)
+   +sec('sj','Jueces',`<p class="sub">Solo el administrador de la organización ve esta lista. Se arma con los conteos registrados en esta competencia, sin exponer correos.</p><ul id="lj"></ul>`)
    +`</div>`;
   const addB=b=>{const d=document.createElement('div');d.className='blq';
-    d.innerHTML=`<div class="row"><select class="tp"><option value="cap">FOR TIME</option><option value="amrap">AMRAP</option><option value="libre">Sin tiempo</option></select><input class="cp" type="number" min="0.5" step="0.5" placeholder="Minutos"></div><input class="mv" type="number" min="1" placeholder="Opcional (AMRAP): segundos sin hacer una rep para pasar al siguiente ejercicio"><textarea rows="5" placeholder="Un ejercicio por línea:&#10;Sentadillas 20&#10;Handstand 30s / Burpees 5"></textarea><button type="button" class="del">Quitar bloque</button>`;
+     d.innerHTML=`<div class="row"><select class="tp"><option value="cap">FOR TIME</option><option value="amrap">AMRAP</option><option value="libre">Sin tiempo</option></select><input class="cp" type="number" min="0.5" step="0.5" placeholder="Minutos"></div><input class="mv" type="number" min="1" placeholder="Opcional (AMRAP): segundos sin hacer una rep para pasar al siguiente ejercicio"><textarea rows="5" placeholder="Un ejercicio por línea:&#10;20 Push Ups&#10;Sentadillas 20&#10;Handstand 30s / Burpees 5"></textarea><p class="sub">Puedes escribir las repeticiones antes o después: “20 Push Ups” o “Push Ups 20”.</p><button type="button" class="del">Quitar etapa</button>`;
     const tp=d.querySelector('.tp'),cp=d.querySelector('.cp'),mv=d.querySelector('.mv'),sh=()=>{cp.hidden=tp.value==='libre';mv.hidden=tp.value!=='amrap';};
     tp.onchange=sh;d.querySelector('.del').onclick=()=>{if($('#bl').children.length>1)d.remove();};
     if(b){tp.value=b.tipo;cp.value=b.cap?b.cap/60:'';mv.value=b.mueve||'';d.querySelector('textarea').value=b.rutina.map(ser).join('\n');}
     sh();$('#bl').appendChild(d);};
-  const rsA=()=>{eda=null;const f=$('#fa');f.reset();fpSet($('#fa .fp'),'');$('#gat').textContent='Guardar atleta';};
-  const rsP=()=>{ed=null;const f=$('#fp');f.n.value='';f.pun.value='reps';$('#bl').innerHTML='';addB();$('#gpr').textContent='Guardar categoría';};
+   let actualizaEquipo=()=>{};
+   const syncMode=()=>{const f=$('#fp');if(!f)return;const max=esMax({pun:f.pun.value}),box=$('#maxBox'),bls=$('#blocksBox'),tools=f.querySelector('.toolsec'),help=$('#modehelp');if(box)box.hidden=!max;if(bls)bls.hidden=max;if(tools)tools.hidden=max;if(help)help.textContent=max?'Solo se mide un movimiento. No se usan etapas ni herramientas de puntuación.':'Define una o más etapas con sus ejercicios. Si eliges porcentaje, 100 puntos equivale a completar la rutina.';};
+   const rsA=()=>{eda=null;const f=$('#fa');f.reset();fpSet($('#fa .fp'),'');$('#gat').textContent='Guardar atleta';actualizaEquipo();};
+   const rsP=()=>{ed=null;const f=$('#fp');f.n.value='';f.pun.value='reps';f.querySelector('[name="tamEquipo"]').value='1';f.querySelector('[name="maxMov"]').value='';f.querySelector('[name="nulasResta"]').checked=false;f.querySelector('[name="isoMinSeg"]').value='0';f.querySelector('[name="penalizaIso"]').checked=false;f.querySelector('[name="castigoIso"]').value='';$('#bl').innerHTML='';addB();$('#gpr').textContent='Guardar categoría';syncMode();};
+   actualizaEquipo=()=>{const box=$('#teamBox'),dl=$('#teamKeys'),c=$('#ac')&&$('#ac').value,p=(DD&&DD.p||[]).find(x=>x.nombre===c);if(!box)return;box.hidden=tamEquipo(p)<=1;if(dl)dl.innerHTML=[...new Set((DD&&DD.a||[]).filter(a=>a.cat===c).map(a=>a.equipoNombre||a.equipo||a.equipoKey).filter(Boolean))].map(k=>`<option value="${esc(k)}">`).join('');};
   rsP();
+  const punSel=$('#punSel');if(punSel)punSel.onchange=syncMode;
   const drawR=D=>{
     if(rc===null&&D.ok.p)rc=(D.p[0]||{}).id||'';else if(rc&&!D.p.some(p=>p.id===rc))rc='';
     $('#rch').innerHTML=`<button class="chip${!rc?' on':''}" data-rc="">Todas</button>`+D.p.map(p=>`<button class="chip${p.id===rc?' on':''}" data-rc="${p.id}">${esc(p.nombre)}</button>`).join('');
-    $('#lr').innerHTML=D.r.filter(r=>!rc||r.pruebaId===rc).map(r=>{const p=D.p.find(x=>x.id===r.pruebaId);return li(r.nombre+' · '+(p?p.nombre:'?')+' (bloque '+((r.bloque||0)+1)+')',(p?val(r,p)+' '+uni(p):'')+' · '+(r.juez||'sin juez')+(r.done?'':' · en curso'),'resultados',r.id);}).join('')||'<li>Sin resultados</li>';
+    $('#lr').innerHTML=D.r.filter(r=>!rc||r.pruebaId===rc).map(r=>{const p=D.p.find(x=>x.id===r.pruebaId),max=p&&esMax(p);return li(r.nombre+' · '+(p?p.nombre:'?')+(max?' · '+modoNombre(p):' (etapa '+((r.bloque||0)+1)+')'),(p?val(r,p)+' '+uni(p):'')+' · '+(r.juez||'sin juez')+(r.done?'':' · en curso'),'resultados',r.id);}).join('')||'<li>Sin resultados</li>';
   };
   let evIni=false;
   DD=datos(D=>{
@@ -1024,18 +1098,22 @@ function admin(){
     const lg=[...new Set(D.a.map(a=>a.cat).filter(Boolean))].filter(c=>!D.p.some(p=>p.nombre===c)).sort(),ac=$('#ac'),cur=ac.value;
     ac.innerHTML=`<option value="">Sin categoría</option>${D.p.map(p=>`<option>${esc(p.nombre)}</option>`).join('')}${lg.length?`<optgroup label="Anteriores (sin categoría creada)">${lg.map(c=>`<option>${esc(c)}</option>`).join('')}</optgroup>`:''}`;
     if([...ac.options].some(o=>o.value===cur))ac.value=cur;
-    $('#la').innerHTML=D.a.map(a=>li(a.nombre,[a.cat,a.club,a.lugar].filter(Boolean).join(' · ')||'Sin datos','atletas',a.id,1)).join('')||'<li>Aún no hay atletas</li>';
-    $('#lp').innerHTML=D.p.map(p=>li(p.nombre,(p.pun==='pct'?'Porcentaje · ':'Repeticiones · ')+bl(p).map(b=>TN[b.tipo]+(b.cap?' '+fmt(b.cap):'')+': '+b.rutina.map(e=>e.nombre+' '+(e.reps||fmtS(e.seg))).join(', ')).join(' | '),'pruebas',p.id,1)).join('')||'<li>Aún no hay categorías</li>';
+     actualizaEquipo();
+     $('#la').innerHTML=D.a.map(a=>li(a.nombre,[a.cat,a.equipoNombre||a.equipo?'Equipo '+(a.equipoNombre||a.equipo):'',a.club,a.lugar].filter(Boolean).join(' · ')||'Sin datos','atletas',a.id,1)).join('')||'<li>Aún no hay atletas</li>';
+     const inc=D.p.filter(p=>tamEquipo(p)>1).flatMap(p=>equiposCategoria(D,p).incompletos.map(g=>p.nombre+': '+g.nombre+' ('+g.cantidad+'/'+g.esperados+')'));
+     $('#teamStatus').innerHTML=inc.length?`<div class="desc"><b>Equipos incompletos</b><p>${esc(inc.join(' · '))}. Solo los equipos completos aparecerán para juzgar.</p></div>`:'';
+      $('#lp').innerHTML=D.p.map(p=>{const h=p.herramientas||{},max=esMax(p),mov=(((bl(p)||[])[0]||{}).rutina||[])[0]||{},tools=max?'':[h.nulasResta?'Nulas descuentan 1 punto':'',h.isoMinSeg?'Isométricos válidos desde '+h.isoMinSeg+' s':'',h.penalizaIso&&h.castigoIso?'Castigo al romper: '+ser(h.castigoIso):''].filter(Boolean).join(' · ');const desc=max?nombreModalidad(tamEquipo(p))+' · '+modoNombre(p)+' · '+(mov.nombre||'Movimiento'):nombreModalidad(tamEquipo(p))+' · '+modoNombre(p)+' · '+bl(p).map(b=>TN[b.tipo]+(b.cap?' '+fmt(b.cap):'')+': '+b.rutina.map(e=>e.nombre+' '+(e.reps||fmtS(e.seg))).join(', ')).join(' | ');return li(p.nombre,desc+(tools?' · '+tools:''),'pruebas',p.id,1);}).join('')||'<li>Aún no hay categorías</li>';
     const js=new Map();D.r.forEach(r=>{const k=r.juezUid||r.juez||'—',j=js.get(k)||{id:k,nombre:r.juez||'Juez',foto:r.juezFoto||'',n:0};j.n++;js.set(k,j);});
     const jlist=[...js.values()].sort((a,b)=>a.nombre.localeCompare(b.nombre));
-    $('#lj').innerHTML=jlist.map(j=>`<li><span class="nm">${av(j.foto)}<span><b>${esc(j.nombre)}</b><small>${j.n} conteo(s)</small></span></span></li>`).join('')||'<li>Aún no hay conteos de jueces en este evento</li>';
+    $('#lj').innerHTML=jlist.map(j=>`<li><span class="nm">${av(j.foto)}<span><b>${esc(j.nombre)}</b><small>${j.n} conteo(s)</small></span></span></li>`).join('')||'<li>Aún no hay conteos de jueces en esta competencia</li>';
     const setN=(k,v)=>{const x=document.getElementById('cnt-'+k);if(x)x.textContent=v;};
     setN('a',D.a.length);setN('p',D.p.length);setN('r',D.r.length);setN('j',jlist.length);
     setN('se',D.ev&&D.ev.nombre?(D.ev.pagado===false?'Pendiente':D.ev.juezLink===true?'En vivo':'Publicado'):'Sin publicar');
     drawR(D);
   },true);
-  $('#ab').onclick=()=>addB();
-  $('#cjl').onclick=()=>{const u=juezLink(EV),on=$('#fev').jl.checked;copyText(u,'Enlace para jueces copiado'+(on?'':'. Activa la casilla y guarda el evento para que funcione.'),'Copiar enlace para jueces');};
+   $('#ab').onclick=()=>addB();
+   $('#ac').onchange=actualizaEquipo;
+  $('#cjl').onclick=()=>{const u=juezLink(EV),on=$('#fev').jl.checked;copyText(u,'Enlace para jueces copiado'+(on?'':'. Activa la casilla y guarda la competencia para que funcione.'),'Copiar enlace para jueces');};
   $('#fev').onsubmit=async e=>{e.preventDefault();const f=e.target,ban=f.querySelector('.fp.banner').dataset.v||'',ev=MIS.find(x=>x.id===EV)||{};
     const pub=pubEv({...ev,banner:ban,juezLink:f.jl.checked});
     try{const b=db.batch();b.update(db.collection('eventos').doc(EV),{juezLink:f.jl.checked,banner:ban});b.set(db.collection('eventos_publicos').doc(EV),pub,{merge:true});await b.commit();}
@@ -1045,43 +1123,77 @@ function admin(){
   };
   $('#rch').onclick=e=>{const b=e.target.closest('.chip');if(!b)return;rc=b.dataset.rc;drawR(DD);};
   $('#exp').onclick=()=>exportar(DD,rc);
+  if(['se','sa','sp','sr','sj'].includes(seccionInicial))abrirSec(seccionInicial);
 
-  $('#la').onclick=e=>{const id=e.target.dataset.ed;if(!id)return;const a=DD.a.find(x=>x.id===id),f=$('#fa');eda=id;f.n.value=a.nombre;$('#ac').value=a.cat||'';f.l.value=a.lugar||'';f.g.value=a.club||'';f.e.value=a.edad||'';f.d.value=a.desc||'';fpSet($('#fa .fp'),a.foto||'');$('#gat').textContent='Guardar cambios de '+a.nombre;abrirSec('sa');};
-  $('#lp').onclick=e=>{const id=e.target.dataset.ed;if(!id)return;const p=DD.p.find(x=>x.id===id),f=$('#fp');ed=id;f.n.value=p.nombre;f.pun.value=p.pun||'reps';$('#bl').innerHTML='';bl(p).forEach(addB);$('#gpr').textContent='Guardar cambios de '+p.nombre;abrirSec('sp');};
-  $('#fa').onsubmit=e=>{e.preventDefault();const f=e.target,c=f.c.value;
-    const x={evento:EV,nombre:f.n.value.trim(),cat:c,lugar:f.l.value.trim(),club:f.g.value.trim(),edad:f.e.value?+f.e.value:null,desc:f.d.value.trim(),foto:$('#fa .fp').dataset.v||''},wasA=!!eda;
-    if(eda)db.collection('atletas').doc(eda).set(x,{merge:true});else db.collection('atletas').add(x);rsA();toast(wasA?'Atleta actualizado':'Atleta agregado');};
-  $('#fp').onsubmit=e=>{e.preventDefault();const bs=[];
-    for(const d of $('#bl').children){const tipo=d.querySelector('.tp').value,cap=Math.round((+d.querySelector('.cp').value||0)*60);
-      const ls=d.querySelector('textarea').value.split('\n').map(x=>x.trim()).filter(Boolean),rutina=ls.map(pr);
-      if(rutina.includes(null))return toast('No entendí esta línea: '+ls[rutina.indexOf(null)],'err');
-      if(!rutina.length||(tipo!=='libre'&&!cap))return toast('Cada bloque necesita ejercicios y, si es FOR TIME o AMRAP, los minutos.','err');
-      bs.push({tipo,cap:tipo==='libre'?0:cap,rutina,mueve:tipo==='amrap'?(+d.querySelector('.mv').value||0):0});}
-    const dato={evento:EV,nombre:e.target.n.value.trim(),pun:e.target.pun.value,bloques:bs},wasP=!!ed;
-    if(ed)db.collection('pruebas').doc(ed).set(dato,{merge:true});else db.collection('pruebas').add({...dato,creado:Date.now()});
-    rsP();toast(wasP?'Categoría actualizada':'Categoría creada');};
+   $('#la').onclick=e=>{const id=e.target.dataset.ed;if(!id)return;const a=DD.a.find(x=>x.id===id),f=$('#fa');eda=id;f.n.value=a.nombre;$('#ac').value=a.cat||'';f.l.value=a.lugar||'';f.g.value=a.club||'';f.e.value=a.edad||'';f.d.value=a.desc||'';f.querySelector('[name="equipo"]').value=a.equipoNombre||a.equipo||a.equipoKey||'';actualizaEquipo();fpSet($('#fa .fp'),a.foto||'');$('#gat').textContent='Guardar cambios de '+a.nombre;abrirSec('sa');};
+   $('#lp').onclick=e=>{const id=e.target.dataset.ed;if(!id)return;const p=DD.p.find(x=>x.id===id),f=$('#fp'),h=p.herramientas||{},max=esMax(p),mov=(((bl(p)||[])[0]||{}).rutina||[])[0]||{};ed=id;f.n.value=p.nombre;f.pun.value=p.pun||'reps';f.querySelector('[name="maxMov"]').value=max?(p.maxMov||mov.nombre||''):'';f.querySelector('[name="tamEquipo"]').value=tamEquipo(p);f.querySelector('[name="nulasResta"]').checked=!!h.nulasResta;f.querySelector('[name="isoMinSeg"]').value=h.isoMinSeg||0;f.querySelector('[name="penalizaIso"]').checked=!!h.penalizaIso;f.querySelector('[name="castigoIso"]').value=h.castigoIso?ser(h.castigoIso):'';$('#bl').innerHTML='';if(max)addB();else bl(p).forEach(addB);syncMode();$('#gpr').textContent='Guardar cambios de '+p.nombre;abrirSec('sp');};
+   $('#fa').onsubmit=e=>{e.preventDefault();const f=e.target,c=f.c.value,p=DD.p.find(x=>x.nombre===c),size=tamEquipo(p),raw=f.querySelector('[name="equipo"]').value.trim(),key=claveEquipo(raw),old=eda?DD.a.find(x=>x.id===eda):null;
+     if(size>1&&!key)return toast('Escribe la misma clave de equipo para cada integrante.','err');
+     if(size>1&&DD.a.filter(a=>a.id!==eda&&a.cat===c&&claveEquipo(a.equipoKey||a.equipo)===key).length>=size)return toast('Ese equipo ya tiene el máximo de integrantes ('+size+').','err');
+     const tieneResultados=old&&DD.r.some(r=>r.atletaId===eda||(r.atletaIds||[]).includes(eda));
+     if(tieneResultados&&((old.cat||'')!==c||claveEquipo(old.equipoKey||old.equipo)!==key))return toast('No puedes cambiar la categoría o el equipo de un atleta con resultados.','err');
+     const x={evento:EV,nombre:f.n.value.trim(),cat:c,equipoNombre:size>1?raw:'',equipoKey:size>1?key:'',lugar:f.l.value.trim(),club:f.g.value.trim(),edad:f.e.value?+f.e.value:null,desc:f.d.value.trim(),foto:$('#fa .fp').dataset.v||''},wasA=!!eda;
+     if(eda)db.collection('atletas').doc(eda).set(x,{merge:true});else db.collection('atletas').add(x);rsA();toast(wasA?'Atleta actualizado':'Atleta agregado');};
+   $('#fp').onsubmit=e=>{e.preventDefault();
+     const f=e.target,nombre=f.n.value.trim(),pun=f.pun.value,max=esMax({pun}),old=ed?DD.p.find(p=>p.id===ed):null,wasP=!!ed;
+     const tamRaw=Number(f.querySelector('[name="tamEquipo"]').value||1);
+     if(!nombre)return toast('Escribe el nombre de la categoría.','err');
+     if(!['reps','pct','maxreps','maxtime'].includes(pun))return toast('Elige una forma de puntuación válida.','err');
+     if(!Number.isInteger(tamRaw)||tamRaw<1||tamRaw>100)return toast('El tamaño del equipo debe ser un número entero entre 1 y 100.','err');
+     const tieneRes=wasP&&DD.r.some(r=>r.pruebaId===ed);
+     if(tieneRes){
+       if((old.pun||'reps')!==pun)return toast('No puedes cambiar la forma de puntuación de una categoría con resultados.','err');
+       if(tamEquipo(old)!==tamRaw)return toast('No puedes cambiar el tamaño del equipo de una categoría con resultados.','err');
+     }
+     let bs=[],herramientas={nulasResta:false,isoMinSeg:0,penalizaIso:false,castigoIso:null},maxMov='';
+     if(max){
+       maxMov=f.querySelector('[name="maxMov"]').value.trim();
+       if(!maxMov)return toast('Escribe el movimiento que se va a medir.','err');
+       const oldMov=old?((((bl(old)||[])[0]||{}).rutina||[])[0]||{}):{};
+       if(tieneRes&&(old.maxMov||oldMov.nombre||'')!==maxMov)return toast('No puedes cambiar el movimiento de una categoría con resultados.','err');
+       bs=[{tipo:'libre',cap:0,rutina:[{nombre:maxMov,max:true}],mueve:0}];
+     }else{
+       for(const d of $('#bl').children){const tipo=d.querySelector('.tp').value,cap=Math.round((+d.querySelector('.cp').value||0)*60);
+         const ls=d.querySelector('textarea').value.split('\n').map(x=>x.trim()).filter(Boolean),rutina=ls.map(pr);
+         if(rutina.includes(null))return toast('No entendí esta línea: '+ls[rutina.indexOf(null)],'err');
+         if(!rutina.length||(tipo!=='libre'&&!cap))return toast('Cada etapa necesita ejercicios y, si es FOR TIME o AMRAP, los minutos.','err');
+         bs.push({tipo,cap:tipo==='libre'?0:cap,rutina,mueve:tipo==='amrap'?(+d.querySelector('.mv').value||0):0});}
+       const nulasResta=f.querySelector('[name="nulasResta"]').checked,isoMinRaw=Number(f.querySelector('[name="isoMinSeg"]').value||0),isoMinSeg=Math.max(0,isoMinRaw),penalizaIso=f.querySelector('[name="penalizaIso"]').checked,castigoVal=f.querySelector('[name="castigoIso"]').value.trim(),isometricos=bs.flatMap(b=>b.rutina).filter(x=>x.seg).map(x=>x.seg),castigoIso=castigoVal?pl(castigoVal):null;
+       const validoMov=x=>!!x&&!!x.nombre&&((x.reps>0)||(x.seg>0))&&(!x.castigo||((x.castigo.reps>0)||(x.castigo.seg>0)));
+       if(!Number.isFinite(isoMinRaw))return toast('El mínimo isométrico debe ser un número válido.','err');
+       const invalid=bs.flatMap(b=>b.rutina).find(x=>!validoMov(x));if(invalid)return toast('Cada ejercicio y castigo debe tener nombre y una cantidad o tiempo mayor a cero.','err');
+       if(isoMinSeg>0&&isometricos.length&&isoMinSeg>Math.min(...isometricos))return toast('El mínimo no puede superar el menor tiempo isométrico de esta categoría.','err');
+       if(penalizaIso&&!castigoIso)return toast('Escribe el castigo para los isométricos, por ejemplo “Burpees 5”.','err');
+       if(castigoVal&&!castigoIso)return toast('No entendí el castigo. Usa, por ejemplo, “Burpees 5” o “Plancha 10s”.','err');
+       if(penalizaIso&&!validoMov(castigoIso))return toast('El castigo debe tener nombre y una cantidad o tiempo mayor a cero.','err');
+       herramientas={nulasResta,isoMinSeg,penalizaIso,castigoIso:penalizaIso?castigoIso:null};
+     }
+     const dato={evento:EV,nombre,pun,tamEquipo:tamRaw,bloques:bs,herramientas,maxMov};
+     if(ed)db.collection('pruebas').doc(ed).set(dato,{merge:true});else db.collection('pruebas').add({...dato,creado:Date.now()});
+     rsP();toast(wasP?'Categoría actualizada':'Categoría creada');};
 }
 function publico(){
   let sel=null,blk='all',fsig='',DD=null,an=1;
   app.innerHTML=nav()+`<div class="wrap"><div id="hd"></div><div class="shrow" id="shr" hidden><button class="sec" id="qrr">${ic('qr')}Compartir ranking</button></div><div id="f"></div><div id="t"></div></div>`;
   const draw=D=>{
     const shr=$('#shr');
-    if(D.ok.ev&&!D.ev.nombre){$('#hd').innerHTML='';if(shr)shr.hidden=true;$('#f').innerHTML='';$('#t').innerHTML=empty('calendar','Evento no encontrado','Este enlace no existe o el evento fue borrado.');return;}
+    if(D.ok.ev&&!D.ev.nombre){$('#hd').innerHTML='';if(shr)shr.hidden=true;$('#f').innerHTML='';$('#t').innerHTML=empty('calendar','Competencia no encontrada','Este enlace no existe o la competencia fue borrado.');return;}
     $('#hd').innerHTML=cabecera(D.ev,D.ev.orgNombre||'');
-    if(D.ev.pagado===false){if(shr)shr.hidden=true;$('#f').innerHTML='';$('#t').innerHTML=empty('timer','Evento en preparación','El organizador todavía no ha publicado este ranking.');return;}
+    if(D.ev.pagado===false){if(shr)shr.hidden=true;$('#f').innerHTML='';$('#t').innerHTML=empty('timer','Competencia en preparación','El organizador todavía no ha publicado este ranking.');return;}
     if(shr)shr.hidden=!D.ok.ev;
     if(!D.p.some(p=>p.id===sel)){sel=(D.p[0]||{}).id||'';blk='all';}
     const p=D.p.find(x=>x.id===sel),nbk=p?bl(p).length:0;
     const fs=JSON.stringify([D.p.map(x=>x.id+x.nombre+bl(x).length),sel,blk]);
     if(fs!==fsig){fsig=fs;
-      $('#f').innerHTML=D.p.length?`<div class="lab">Categoría</div><div class="chips">${D.p.map(x=>`<button class="chip${x.id===sel?' on':''}" data-pr="${x.id}">${esc(x.nombre)}</button>`).join('')}</div>${nbk>1?`<select id="sb"><option value="all">Todos los bloques (suma)</option>${bl(p).map((b,k)=>`<option value="${k}">Bloque ${k+1} · ${TN[b.tipo]}</option>`).join('')}</select>`:''}`:'';
+      $('#f').innerHTML=D.p.length?`<div class="lab">Categoría</div><div class="chips">${D.p.map(x=>`<button class="chip${x.id===sel?' on':''}" data-pr="${x.id}">${esc(x.nombre)}</button>`).join('')}</div>${nbk>1?`<select id="sb"><option value="all">Todas las etapas (suma)</option>${bl(p).map((b,k)=>`<option value="${k}">Etapa ${k+1} · ${TN[b.tipo]}</option>`).join('')}</select>`:''}`:'';
       const sb=$('#sb');if(sb)sb.value=blk;}
-    if(!D.p.length){$('#t').innerHTML=empty('trophy','Aún no hay categorías','El organizador todavía no ha publicado categorías para este evento.');return;}
+    if(!D.p.length){$('#t').innerHTML=empty('trophy','Aún no hay categorías','El organizador todavía no ha publicado categorías para esta competencia.');return;}
     const {rows,pos,u,A}=calc(D,sel,'',blk);
-    const pod=rows.length?`<div class="pod">${[1,0,2].filter(i=>rows[i]).map(i=>{const o=rows[i];return `<a class="pd p${Math.min(pos[i],3)}" href="${evHash('atleta/'+o.id)}"><span class="pos">${pos[i]}</span>${av(A(o.id).foto)}<div class="n">${esc(o.n)}</div><div class="s">${o.s}</div><div class="m">${u}</div></a>`;}).join('')}</div>`:empty('trophy','Aún no hay resultados','En cuanto los jueces capturen conteos aparecerán aquí.');
-    const h=`<tr><th>#</th><th>Atleta</th><th>Puntaje (${u})</th><th>Bloques</th><th>Tiempo</th><th>Nulas</th></tr>`+rows.map((o,i)=>{
-      const par=o.pt.sort((x,y)=>x[0]-y[0]).map(x=>Math.round(x[1]*100)/100);
-      return `<tr style="animation-delay:${i*35}ms"><td><span class="rk">${pos[i]}</span></td><td>${av(A(o.id).foto)}<a href="${evHash('atleta/'+o.id)}">${esc(o.n)}</a><small class="d">${esc(o.d.join(' · '))}</small></td><td><b>${o.s}</b>${par.length>1?`<small class="d">${par.join(' + ')}</small>`:''}</td><td>${o.k}/${o.nb}</td><td>${fmtD(o.t)}</td><td>${o.nu}</td></tr>`;}).join('');
+     const pod=rows.length?`<div class="pod">${[1,0,2].filter(i=>rows[i]).map(i=>{const o=rows[i],dest=(o.atletaIds||[])[0]||o.id;return `<a class="pd p${Math.min(pos[i],3)}" href="${evHash('atleta/'+dest)}"><span class="pos">${pos[i]}</span>${fotoEntidad(o)}<div class="n">${esc(o.n)}</div><div class="s">${o.s}</div><div class="m">${u}</div></a>`;}).join('')}</div>`:empty('trophy','Aún no hay resultados','En cuanto los jueces capturen conteos aparecerán aquí.');
+     const h=`<tr><th>#</th><th>Atleta / equipo</th><th>Puntaje (${u})</th><th>Etapas</th><th>Tiempo</th><th>Nulas</th></tr>`+rows.map((o,i)=>{
+       const par=o.pt.sort((x,y)=>x[0]-y[0]).map(x=>Math.round(x[1]*100)/100);
+       const dest=(o.atletaIds||[])[0]||o.id;
+       return `<tr style="animation-delay:${i*35}ms"><td><span class="rk">${pos[i]}</span></td><td>${fotoEntidad(o)}<a href="${evHash('atleta/'+dest)}">${esc(o.n)}</a>${o.equipoNombre?`<small class="d">${esc(o.equipoNombre)}</small>`:''}<small class="d">${esc(o.d.join(' · '))}</small></td><td><b>${o.s}</b>${par.length>1?`<small class="d">${par.join(' + ')}</small>`:''}</td><td>${o.k}/${o.nb}</td><td>${fmtD(o.t)}</td><td>${o.nu}</td></tr>`;}).join('');
     $('#t').innerHTML=pod+(rows.length?`<div class="tw"><table class="${an?'an':''}">${h}</table></div>`:'');an=0;
   };
   $('#qrr').onclick=()=>{const e=(DD&&DD.ev)||{};compartir(e.nombre||'Ranking',rankLink(EV));};
@@ -1091,12 +1203,12 @@ function publico(){
 }
 function atletas(){
   const adm=isEvAdmin();
-  app.innerHTML=nav()+`<div class="wrap"><div id="hd"></div><h2>Atletas</h2><div id="la"></div>${adm?'<h2>Jueces del evento</h2><div id="lj"></div>':''}</div>`;
+  app.innerHTML=nav()+`<div class="wrap"><div id="hd"></div><h2>Atletas</h2><div id="la"></div>${adm?'<h2>Jueces de la competencia</h2><div id="lj"></div>':''}</div>`;
   datos(D=>{
     $('#hd').innerHTML=cabecera(D.ev,D.ev.orgNombre||'');
-    if(D.ev.pagado===false){$('#la').innerHTML=empty('timer','Evento en preparación','El organizador todavía no ha publicado este evento.');const lj=$('#lj');if(lj)lj.innerHTML='';return;}
+    if(D.ev.pagado===false){$('#la').innerHTML=empty('timer','Competencia en preparación','El organizador todavía no ha publicado esta competencia.');const lj=$('#lj');if(lj)lj.innerHTML='';return;}
     const cs=[...new Set(D.a.map(a=>a.cat||'Sin categoría'))].sort();
-    $('#la').innerHTML=cs.map(c=>`<h3 class="gt">${esc(c)}</h3><ul>${D.a.filter(a=>(a.cat||'Sin categoría')===c).map(a=>`<li class="al"><a href="${evHash('atleta/'+a.id)}"><span class="nm">${av(a.foto)}<span><b>${esc(a.nombre)}</b><small>${esc([a.club,a.lugar,a.edad?a.edad+' años':''].filter(Boolean).join(' · '))}</small></span></span>${ic('chev')}</a></li>`).join('')}</ul>`).join('')||empty('users','Aún no hay atletas','Cuando el organizador agregue atletas aparecerán aquí.');
+     $('#la').innerHTML=cs.map(c=>`<h3 class="gt">${esc(c)}</h3><ul>${D.a.filter(a=>(a.cat||'Sin categoría')===c).map(a=>`<li class="al"><a href="${evHash('atleta/'+a.id)}"><span class="nm">${av(a.foto)}<span><b>${esc(a.nombre)}</b><small>${esc([a.equipoNombre||a.equipo?'Equipo '+(a.equipoNombre||a.equipo):'',a.club,a.lugar,a.edad?a.edad+' años':''].filter(Boolean).join(' · '))}</small></span></span>${ic('chev')}</a></li>`).join('')}</ul>`).join('')||empty('users','Aún no hay atletas','Cuando el organizador agregue atletas aparecerán aquí.');
     const lj=$('#lj');
     if(lj){const js=new Map();D.r.forEach(r=>{const k=r.juezUid||r.juez||'—',j=js.get(k)||{id:k,nombre:r.juez||'Juez',foto:r.juezFoto||'',n:0};j.n++;js.set(k,j);});
       const jsn=[...js.values()].sort((a,b)=>a.nombre.localeCompare(b.nombre));
@@ -1108,73 +1220,105 @@ function juez(){
   db.collection('jueces').doc(user.uid).set({}, {merge:true});
   let S=null,iv=null,D;
   unsub.push(()=>clearInterval(iv));
-  const nb=()=>bl(S.p).length,T=()=>TT(S.b),it=()=>{const e=S.b.rutina[S.ej];return S.fase?e.castigo:e;};
-  const live=()=>S.t1?S.acc+Date.now()-S.t1:S.acc;
-  const cur=()=>{if(S.fase)return 0;const e=S.b.rutina[S.ej];if(!e)return 0;return e.seg?Math.min(1,live()/(e.seg*1000)):S.rep;};
-  const W=()=>S.acum+S.base+cur(),pts=()=>Math.round(W()/T()*10000)/100;
+   let picker=null,entidadesSel=new Map();
+   const nb=()=>bl(S.p).length,T=()=>TT(S.b),it=()=>{const e=S.b.rutina[S.ej],h=S.p.herramientas||{};return S.fase?(e.castigo||(e.seg&&h.penalizaIso?h.castigoIso:null)):e;};
+   const avatar=(a,c='')=>fotoEntidad(a,c);
+   const nombreAtletas=a=>miembrosEntidad(a).map(x=>x.nombre).filter(Boolean).join(' + ')||a.nombre||'';
+   const entidadesDe=(p)=>{
+     if(tamEquipo(p)>1)return equiposCategoria(D,p).entidades;
+     const mine=D.a.filter(x=>x.cat===p.nombre),oth=D.a.filter(x=>!mine.includes(x));
+     return [...mine,...oth].map(a=>({...a,miembros:[a],atletaIds:[a.id]}));
+   };
+   const live=()=>S.t1?S.acc+Date.now()-S.t1:S.acc;
+   const cur=()=>{if(S.fase)return 0;const e=S.b.rutina[S.ej];if(!e)return 0;return e.seg?Math.min(1,live()/(e.seg*1000)):S.rep;};
+   const W=()=>S.acum+S.base+cur(),Wnet=()=>Math.max(0,W()-(nulasRestan(S.p)?S.nulas:0)),pts=()=>Math.round(Wnet()/T()*10000)/100;
   const el=()=>S.done?S.tiempo:(Date.now()-S.t0)/1000;
+  const segMs=()=>S.acc+(S.t1?Date.now()-S.t1:0);
+  const segSec=()=>Math.round(segMs()/10)/100;
+  const marcaMax=()=>modo(S.p)==='maxtime'?(S.done&&S.tiempo!=null?S.tiempo:segSec()):Math.round(W()*100)/100;
   const rid=()=>S.p.id+'_'+S.a.id+(S.k?'_'+S.k:'');
-  const guarda=()=>db.collection('resultados').doc(rid()).set({evento:EV,pruebaId:S.p.id,atletaId:S.a.id,bloque:S.k,tipo:S.b.tipo,nombre:S.a.nombre,cat:S.a.cat||'',reps:Math.round(W()*100)/100,pts:pts(),nulas:S.nulas,vueltas:S.vueltas,acum:S.acum,det:S.b.tipo==='amrap'?Math.floor(W()/T()+1e-9)+' vueltas + '+Math.round((W()/T()-Math.floor(W()/T()+1e-9))*100)+'%':'',ej:S.ej,rep:S.rep,acc:S.acc,fase:S.fase,hold:S.hold,base:S.base,t0:S.t0,done:S.done,completo:S.completo,tiempo:S.tiempo,splits:S.splits,rompe:S.rompe,juez:S.juez||'',juezUid:user.uid,juezFoto:(D.j.find(x=>x.id===user.uid)||{}).foto||user.photoURL||'',total:T(),upd:Date.now(),fin:S.fin||null}).catch(e=>toast('No se pudo guardar ('+e.code+'). Solo el juez que inició este conteo puede editarlo.','err'));
+   const guarda=()=>{const max=esMax(S.p),marc=max?marcaMax():null;return db.collection('resultados').doc(rid()).set({evento:EV,pruebaId:S.p.id,atletaId:S.a.id,atletaIds:(S.a.atletaIds||miembrosEntidad(S.a).map(x=>x.id)),equipoKey:S.a.equipoKey||'',equipoNombre:S.a.equipoNombre||'',tamEquipo:tamEquipo(S.p),bloque:S.k,tipo:S.b.tipo,nombre:nombreAtletas(S.a),cat:S.a.cat||S.p.nombre||'',modo:modo(S.p),reps:Math.round(W()*100)/100,pts:max?marc:pts(),segundos:modo(S.p)==='maxtime'?marc:null,nulas:S.nulas,vueltas:S.vueltas,acum:S.acum,det:S.b.tipo==='amrap'?Math.floor(W()/T()+1e-9)+' vueltas + '+Math.round((W()/T()-Math.floor(W()/T()+1e-9))*100)+'%':'',ej:S.ej,rep:S.rep,acc:S.acc,fase:S.fase,hold:S.hold,base:S.base,t0:S.t0,done:S.done,completo:S.completo,tiempo:S.tiempo,splits:S.splits,rompe:S.rompe,juez:S.juez||'',juezUid:user.uid,juezFoto:(D.j.find(x=>x.id===user.uid)||{}).foto||user.photoURL||'',total:T(),upd:Date.now(),fin:S.fin||null}).catch(e=>toast('No se pudo guardar ('+e.code+'). Solo el juez que inició este conteo puede editarlo.','err'));};
   const snap=()=>({ej:S.ej,rep:S.rep,acc:S.acc,fase:S.fase,hold:S.hold,base:S.base,vueltas:S.vueltas,nulas:S.nulas,rompe:S.rompe,splits:S.splits.slice()});
-  const fillA=()=>{const sa=$('#sa');if(!sa)return;const b=sa.value,p=D.p.find(x=>x.id===$('#sp').value),mine=D.a.filter(x=>p&&x.cat===p.nombre),oth=D.a.filter(x=>!mine.includes(x)),o=x=>`<option value="${x.id}">${esc(x.nombre)}</option>`;
-    sa.innerHTML=(mine.length?`<optgroup label="De esta categoría">${mine.map(o).join('')}</optgroup>`:'')+(oth.length?`<optgroup label="${mine.length?'Otros atletas':'Atletas'}">${oth.map(o).join('')}</optgroup>`:'');
-    if([...sa.options].some(x=>x.value===b))sa.value=b;};
+   const fillA=()=>{const sa=$('#sa');if(!sa)return;const old=sa.value,p=D.p.find(x=>x.id===$('#sp').value);if(!p){sa.innerHTML='';return;}
+     const all=entidadesDe(p);entidadesSel=new Map(all.map(a=>[a.id,a]));
+     if(tamEquipo(p)>1){sa.innerHTML=all.map(a=>`<option value="${esc(a.id)}">${esc(a.equipoNombre)} · ${esc(nombreAtletas(a))}</option>`).join('');
+       const gs=equiposCategoria(D,p),warn=$('#teamWarn');if(warn)warn.innerHTML=gs.incompletos.length?`<div class="desc"><b>Equipos incompletos</b><p>${gs.incompletos.map(g=>esc(g.nombre)+' ('+g.cantidad+'/'+g.esperados+')').join(' · ')}. Solo se pueden iniciar equipos completos.</p></div>`:!all.length?`<div class="desc"><b>No hay equipos completos</b><p>Agrega los integrantes a la misma categoría y asígnales la misma clave de equipo.</p></div>`:'';
+     }else{const mine=all.filter(a=>a.cat===p.nombre),oth=all.filter(a=>!mine.includes(a)),o=a=>`<option value="${esc(a.id)}">${esc(a.nombre)}</option>`;sa.innerHTML=(mine.length?`<optgroup label="De esta categoría">${mine.map(o).join('')}</optgroup>`:'')+(oth.length?`<optgroup label="Otros atletas">${oth.map(o).join('')}</optgroup>`:'');const warn=$('#teamWarn');if(warn)warn.innerHTML='';}
+     sa.disabled=!all.length;if([...sa.options].some(x=>x.value===old))sa.value=old;const pre=$('#pre');if(pre)pre.disabled=!(D.ok.p&&D.ok.a&&D.ok.r)||!sa.value||!entidadesSel.has(sa.value);};
   const opts=()=>{
     if(S)return;const sp=$('#sp'),sa=$('#sa');if(!sp)return;const a=sp.value,b=sa.value;
-    sp.innerHTML=D.p.map(p=>`<option value="${p.id}">${esc(p.nombre)}</option>`).join('');
+    sp.innerHTML=D.p.map(p=>`<option value="${p.id}">${esc(p.nombre)}${esMax(p)?' · '+modoNombre(p):''}</option>`).join('');
     if([...sp.options].some(o=>o.value===a))sp.value=a;fillA();
-    const pb=$('#pre');if(pb){const ok=D.ok.p&&D.ok.a&&D.ok.r;pb.disabled=!ok;pb.textContent=ok?'Preparar':'Cargando datos…';}
+     const pb=$('#pre');if(pb){const ok=D.ok.p&&D.ok.a&&D.ok.r;pb.disabled=!ok||!sa.value||!entidadesSel.has(sa.value);pb.textContent=ok?'Preparar conteo':'Cargando datos…';}
   };
   const tgl=()=>`<div class="tg"><button class="sec${pref.v?' on':''}" data-p="v">${ic('phone')}Vibración</button><button class="sec${pref.s?' on':''}" data-p="s">${ic('volume')}Sonido</button><button class="sec${pref.c?' on':''}" data-p="c">Menos animaciones</button></div>${navigator.vibrate?'':'<p class="sub">Este dispositivo no permite vibración.</p>'}`;
-  const setup=()=>{$('#j').innerHTML=`<h2>Nuevo conteo</h2>${user.displayName?`<p class="sub">Juez: ${esc(user.displayName)}</p>`:'<input id="jn" placeholder="Tu nombre (juez)">'}<div class="lab">Categoría</div><select id="sp"></select><div class="lab">Atleta</div><select id="sa"></select><button id="pre">Preparar</button><h3 class="gt">Ajustes</h3>${tgl()}`;opts();$('#sp').onchange=()=>{$('#sa').innerHTML='';fillA();};$('#pre').onclick=prep;
-    document.querySelectorAll('[data-p]').forEach(b=>{b.onclick=()=>{const k=b.dataset.p;pref[k]=pref[k]?0:1;aplicaPref();b.classList.toggle('on',!!pref[k]);if(k==='v'&&pref.v)vib(40);if(k==='s')beep(880,.08);};});};
+   const abrirSelector=()=>{
+     if(picker)picker.close();
+     picker=modalBox(`<div class="mhead"><h3>Elegir categoría y atleta/equipo</h3><button type="button" class="x" data-close aria-label="Cerrar">✕</button></div><p class="sub">Elige la categoría y después al atleta o equipo completo que vas a juzgar.</p>
+       ${user.displayName?`<p class="sub">Juez: ${esc(user.displayName)}</p>`:'<div class="lab">Nombre del juez</div><input id="jn" placeholder="Tu nombre (juez)">'}
+       <div class="lab">Categoría</div><select id="sp"></select><div class="lab">Atleta o equipo</div><select id="sa"></select><div id="teamWarn"></div>
+       <div class="mrow"><button type="button" class="sec" data-close>Cancelar</button><button type="button" id="pre" disabled>Preparar conteo</button></div>`);
+     opts();const sp=$('#sp'),pre=$('#pre');if(sp)sp.onchange=()=>fillA();if(pre)pre.onclick=prep;
+   };
+   const setup=()=>{$('#j').innerHTML=`<div class="judge-picker"><h2>Jueceo</h2>${user.displayName?`<p class="sub">Juez: ${esc(user.displayName)}</p>`:''}<p class="sub">Selecciona la categoría y el atleta o equipo antes de iniciar el conteo.</p><button id="openPicker">${ic('users')}Elegir atleta o equipo</button></div><h3 class="gt">Ajustes</h3>${tgl()}`;$('#openPicker').onclick=abrirSelector;
+     document.querySelectorAll('[data-p]').forEach(b=>{b.onclick=()=>{const k=b.dataset.p;pref[k]=pref[k]?0:1;aplicaPref();b.classList.toggle('on',!!pref[k]);if(k==='v'&&pref.v)vib(40);if(k==='s')beep(880,.08);};});abrirSelector();};
   const load=async(p,a,k,jn)=>{
     const r=D.r.find(x=>x.id===p.id+'_'+a.id+(k?'_'+k:''));
     S={p,a,k,b:bl(p)[k],ej:0,rep:0,acc:0,fase:0,hold:0,base:0,vueltas:0,acum:0,last:Date.now(),aviso:0,nulas:0,rompe:0,t0:null,t1:null,done:false,completo:false,tiempo:null,splits:[],hist:[],juez:jn,juezUid:user.uid,fin:null};
     if(r)Object.assign(S,{ej:r.ej||0,rep:r.rep||0,acc:r.acc||0,fase:r.fase||0,hold:r.hold||0,base:r.base||0,vueltas:r.vueltas||0,acum:r.acum??(r.vueltas||0)*TT(S.b),nulas:r.nulas||0,rompe:r.rompe||0,t0:r.t0,done:r.done,completo:r.completo,tiempo:r.tiempo,splits:r.splits||[],juez:r.juez||jn,juezUid:r.juezUid||user.uid,fin:r.fin||null});
     if(r&&!r.done&&r.t0&&Date.now()-(r.upd||0)>10000){
-      if(await ask('Este bloque quedó en curso ('+fr(r.reps||0)+' reps).\nAceptar = continuar donde quedó (no cuenta el tiempo que estuvo fuera).\nCancelar = empezar este bloque de cero.',{title:'Bloque en curso',ok:'Continuar',cancel:'Empezar de cero'}))S.t0+=Date.now()-r.upd;
+      const maxT=modo(p)==='maxtime',msg=maxT?'Este cronómetro quedó en curso ('+fmtMs(r.acc||0)+').\nAceptar = continuar desde ese tiempo.\nCancelar = empezar de cero.':modo(p)==='maxreps'?'Este conteo quedó en curso ('+fr(r.reps||0)+' repeticiones).\nAceptar = continuar donde quedó.\nCancelar = empezar de cero.':'Esta etapa quedó en curso ('+fr(r.reps||0)+' reps).\nAceptar = continuar donde quedó (no cuenta el tiempo que estuvo fuera).\nCancelar = empezar esta etapa de cero.';
+      if(await ask(msg,{title:'Conteo en curso',ok:'Continuar',cancel:'Empezar de cero'})){
+        if(maxT)S.t1=Date.now();
+        else S.t0+=Date.now()-r.upd;
+      }
       else Object.assign(S,{ej:0,rep:0,acc:0,fase:0,hold:0,base:0,vueltas:0,acum:0,nulas:0,rompe:0,t0:null,t1:null,done:false,completo:false,tiempo:null,splits:[],hist:[]});
     }
     S.last=Date.now();
     pinta();if(S.t0&&!S.done)corre();
   };
-  const prep=()=>{
-    const p=D.p.find(x=>x.id===$('#sp').value),a=D.a.find(x=>x.id===$('#sa').value);if(!p||!a)return;
-    let jn=user.displayName;if(!jn){jn=($('#jn')?.value||'').trim();if(!jn)return toast('Escribe tu nombre de juez.','err');user.updateProfile({displayName:jn});}
-    db.collection('jueces').doc(user.uid).set({nombre:jn},{merge:true});
-    const n=bl(p).length;let k=0;
-    while(k<n&&D.r.find(x=>x.id===p.id+'_'+a.id+(k?'_'+k:'')&&x.done))k++;
-    load(p,a,Math.min(k,n-1),jn);
+   const prep=()=>{
+     const p=D.p.find(x=>x.id===$('#sp').value),a=entidadesSel.get($('#sa').value);if(!p||!a)return toast('Selecciona una categoría y un equipo completo.','err');
+     let jn=user.displayName;if(!jn){jn=($('#jn')?.value||'').trim();if(!jn)return toast('Escribe tu nombre de juez.','err');user.updateProfile({displayName:jn});}
+     db.collection('jueces').doc(user.uid).set({nombre:jn},{merge:true});
+     const n=bl(p).length;let k=0;
+     if(!esMax(p))while(k<n&&D.r.find(x=>x.id===p.id+'_'+a.id+(k?'_'+k:'')&&x.done))k++;
+     if(picker){picker.close();picker=null;}load(p,a,Math.min(k,n-1),jn);
   };
   const corre=()=>{clearInterval(iv);iv=setInterval(tick,50);navigator.wakeLock?.request('screen')?.catch(()=>{});};
   const fin=(c,t)=>{
     if(S.t1){S.acc+=Date.now()-S.t1;S.t1=null;}
     if(S.fase){const e=S.b.rutina[S.ej];S.base+=e.seg?S.hold/(e.seg*1000):S.hold;S.fase=0;S.acc=0;S.rep=0;}
-    clearInterval(iv);beep(660,.25);vib([60,40,60]);S.done=true;S.completo=c;S.tiempo=Math.round(t*10)/10;S.fin=Date.now();guarda();pinta();
+    clearInterval(iv);beep(660,.25);vib([60,40,60]);S.done=true;S.completo=c;S.tiempo=modo(S.p)==='maxtime'?Math.round(S.acc/10)/100:Math.round(t*10)/10;S.fin=Date.now();guarda();pinta();
   };
-  const back=()=>{const m=S.b.rutina[S.ej];S.fase=0;S.rep=m.seg?0:S.hold;S.acc=m.seg?S.hold:0;};
+   const back=()=>{const m=S.b.rutina[S.ej],min=+(S.p.herramientas&&S.p.herramientas.isoMinSeg)||0;S.fase=0;
+     if(m.seg&&min>0){if(S.hold>=min*1000){S.rep=0;S.acc=0;S.hold=0;adv(1);return true;}S.rep=0;S.acc=0;S.hold=0;return false;}
+     S.rep=m.seg?0:S.hold;S.acc=m.seg?S.hold:0;return false;};
   const adv=w=>{
     S.base+=w;if(S.b.tipo!=='amrap')S.splits.push(Math.round(el()*10)/10);
     S.rep=0;S.acc=0;S.hold=0;S.fase=0;S.last=Date.now();S.ej++;
     if(S.ej>=S.b.rutina.length){if(S.b.tipo==='amrap'){S.acum+=S.base;S.vueltas++;S.ej=0;S.base=0;}else{S.ej--;return fin(true,el());}}
     guarda();pinta();
   };
-  const isoStop=auto=>{
-    const e=it(),m=e.seg*1000;S.hist.push(snap());
-    S.acc=auto?m:S.acc+Date.now()-S.t1;S.t1=null;
-    if(S.acc>=m){if(S.fase){back();guarda();pinta();}else adv(1);return;}
-    if(S.fase){S.acc=0;guarda();pinta();return;}
-    S.rompe++;
-    if(e.castigo){S.hold=S.acc;S.fase=1;S.rep=0;S.acc=0;guarda();pinta();}else{guarda();pinta();}
+   const isoStop=auto=>{
+     const e=it(),m=e.seg*1000,main=S.b.rutina[S.ej];S.hist.push(snap());
+     S.acc=auto?m:S.acc+Date.now()-S.t1;S.t1=null;
+     if(S.acc>=m){if(S.fase){if(!back()){guarda();pinta();}}else adv(1);return;}
+     if(S.fase){S.acc=0;guarda();pinta();return;}
+     S.rompe++;S.hold=S.acc;
+     const h=S.p.herramientas||{},castigo=main.castigo||(h.penalizaIso?h.castigoIso:null),min=+h.isoMinSeg||0,valido=min>0&&S.hold>=min*1000;
+     if(castigo){S.fase=1;S.rep=0;S.acc=0;guarda();pinta();}
+     else if(valido){S.hold=0;adv(1);}
+     else{if(min>0)S.acc=0;S.hold=0;guarda();pinta();}
   };
   const toque=()=>{
     if(S.done)return;vib(25);beep(880,.04);S.last=Date.now();S.aviso=0;S.hist.push(snap());S.rep++;const e=it();
-    if(S.rep>=e.reps){if(S.fase){back();guarda();pinta();}else adv(e.reps);}
+     if(S.rep>=e.reps){if(S.fase){if(!back()){guarda();pinta();}}else adv(e.reps);}
     else{guarda();pinta();}
   };
   const tick=()=>{
     if(!S||!S.t0||S.done)return;const t=el(),b=S.b;
+    if(modo(S.p)==='maxtime'){const ms=segMs(),x=$('#tm');if(x)x.textContent=fmtMs(ms);const o=$('#isot');if(o)o.textContent=fmtMs(ms);const l=$('#isol');if(l)l.textContent=S.t1?'Toca para pausar':(ms?'Toca para continuar':'Toca para iniciar');const btn=$('#iso');if(btn){btn.classList.toggle('run',!!S.t1);btn.classList.toggle('pau',!S.t1&&ms>0);}return;}
     if(b.tipo!=='libre'&&t>=b.cap)return fin(false,b.cap);
     if(b.tipo==='amrap'&&b.mueve&&!S.fase&&!S.t1){const e0=b.rutina[S.ej];if(e0&&e0.reps){const left=b.mueve-(Date.now()-S.last)/1000,z=$('#st');if(z)z.textContent='Sin repetir: '+Math.max(0,Math.ceil(left))+' s';if(left<=0){S.hist.push(snap());S.aviso=1;vib([80,40,80]);beep(300,.2);return adv(S.rep);}}}
     const x=$('#tm');if(x)x.textContent=b.tipo==='libre'?fmt(t):fmt(Math.ceil(b.cap-t));
@@ -1184,33 +1328,33 @@ function juez(){
       const bi=$('#bar i');if(bi)bi.style.width=Math.min(100,live()/(e.seg*10))+'%';const o=$('#isot');if(o){o.textContent=fmtMs(S.t1||S.acc?live():e.seg*1000);$('#isol').textContent=S.t1?'Toca para cortar':S.acc?'Pausado · toca para reanudar':'Meta · toca para iniciar';$('#iso').classList.toggle('run',!!S.t1);$('#iso').classList.toggle('pau',!S.t1&&S.acc>0);}
     }
   };
-  const resumen=()=>{
-    const docs=bl(S.p).map((b,k)=>k===S.k?{bloque:S.k,reps:W(),nulas:S.nulas,tiempo:S.tiempo,splits:S.splits,pts:pts(),rompe:S.rompe,completo:S.completo,done:true,juez:S.juez}:D.r.find(x=>x.id===S.p.id+'_'+S.a.id+(k?'_'+k:''))).filter(x=>x&&x.done);
+   const resumen=()=>{
+    const max=esMax(S.p),docs=bl(S.p).map((b,k)=>k===S.k?{bloque:S.k,reps:W(),nulas:S.nulas,tiempo:S.tiempo,splits:S.splits,pts:max?(modo(S.p)==='maxtime'?S.tiempo:W()):pts(),segundos:modo(S.p)==='maxtime'?S.tiempo:null,rompe:S.rompe,completo:S.completo,done:true,juez:S.juez}:D.r.find(x=>x.id===S.p.id+'_'+S.a.id+(k?'_'+k:''))).filter(x=>x&&x.done);
     const tot=Math.round(docs.reduce((s,r)=>s+val(r,S.p),0)*100)/100;
-    return `<div class="hero">${av(S.a.foto,'lg')}<div><h2>${esc(S.a.nombre)}</h2><p>${esc(S.p.nombre)}</p><p class="sub">Juez: ${av(((D.j||[]).find(x=>x.id===S.juezUid)||{}).foto)}${esc(S.juez||'—')}${S.fin?' · '+new Date(S.fin).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'}):''}</p></div></div>
-    <div class="kp"><div class="big"><b>${tot}</b><span>${uni(S.p)} en total · ${docs.length}/${nb()} bloques</span></div></div>
+     return `<div class="hero">${avatar(S.a,'lg')}<div><h2>${esc(nombreAtletas(S.a))}</h2><p>${esc(S.p.nombre)}${S.a.equipoNombre?' · '+esc(S.a.equipoNombre):''}</p><p class="sub">Juez: ${av(((D.j||[]).find(x=>x.id===S.juezUid)||{}).foto)}${esc(S.juez||'—')}${S.fin?' · '+new Date(S.fin).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'}):''}</p></div></div>
+    <div class="kp"><div class="big"><b>${tot}</b><span>${max?modoNombre(S.p)+' · '+uni(S.p):uni(S.p)+' en total · '+docs.length+'/'+nb()+' etapas'}</span></div></div>
     ${docs.map(r=>bloqueSum(r,S.p)).join('')}
-    <div class="row"><button id="imp" class="sec">Imprimir / PDF</button>${S.k+1<nb()?'<button id="sig">Siguiente bloque</button>':''}<button id="otro">Otro atleta</button></div>`;
+    <div class="row"><button id="imp" class="sec">Imprimir / PDF</button>${!max&&S.k+1<nb()?'<button id="sig">Siguiente etapa</button>':''}<button id="otro">Otro atleta</button></div>`;
   };
   const sigue=()=>{const R=S.b.rutina,nx=e=>esc(e.nombre)+' '+(e.reps||fmtS(e.seg));
-    const t=S.fase?'Después del castigo: '+nx(R[S.ej]):S.ej+1<R.length?'Sigue: '+nx(R[S.ej+1]):S.b.tipo==='amrap'?'Sigue: vuelta '+(S.vueltas+2)+' · '+nx(R[0]):'Último ejercicio del bloque';
+    const t=S.fase?'Después del castigo: '+nx(R[S.ej]):S.ej+1<R.length?'Sigue: '+nx(R[S.ej+1]):S.b.tipo==='amrap'?'Sigue: vuelta '+(S.vueltas+2)+' · '+nx(R[0]):'Último ejercicio de la etapa';
     return `<div class="next">${t}</div>`;};
   const pinta=()=>{
-    let h=`<div class="jh">${av(S.a.foto)}<div><b>${esc(S.a.nombre)}</b><div class="sub">${esc(S.p.nombre)}</div></div><span class="tag">B${S.k+1}/${nb()} · ${TN[S.b.tipo]}</span></div>`;
+      let h=`<div class="jh">${avatar(S.a)}<div><b>${esc(nombreAtletas(S.a))}</b><div class="sub">${esc(S.p.nombre)}${S.a.equipoNombre?' · '+esc(S.a.equipoNombre):''}</div></div><span class="tag">Etapa ${S.k+1}/${nb()} · ${TN[S.b.tipo]}</span></div>`;
     if(S.done)h=resumen();
-    else if(!S.t0)h+=`<ul class="rl">${S.b.rutina.map(e=>`<li><span>${esc(e.nombre)}${e.castigo?`<small>Castigo: ${esc(e.castigo.nombre)} ${e.castigo.reps||fmtS(e.castigo.seg)}</small>`:''}</span><b>${e.reps||fmtS(e.seg)}</b></li>`).join('')}</ul><p class="sub">${TN[S.b.tipo]}${S.b.cap?' · '+fmt(S.b.cap):''}${S.b.mueve?' · pasa de ejercicio si no repite en '+S.b.mueve+' s':''}</p><button id="ini" class="tap go">Iniciar</button>`;
+     else if(!S.t0){const hcfg=S.p.herramientas||{};h+=`<ul class="rl">${S.b.rutina.map(e=>`<li><span>${esc(e.nombre)}${e.castigo?`<small>Castigo: ${esc(e.castigo.nombre)} ${e.castigo.reps||fmtS(e.castigo.seg)}</small>`:e.seg&&hcfg.penalizaIso?`<small>Si rompe: ${esc(hcfg.castigoIso.nombre)} ${hcfg.castigoIso.reps||fmtS(hcfg.castigoIso.seg)}</small>`:''}</span><b>${e.reps||fmtS(e.seg)}</b></li>`).join('')}</ul><p class="sub">${TN[S.b.tipo]}${S.b.cap?' · '+fmt(S.b.cap):''}${S.b.mueve?' · pasa de ejercicio si no repite en '+S.b.mueve+' s':''}${hcfg.isoMinSeg?' · isométrico válido desde '+hcfg.isoMinSeg+' s':''}${nulasRestan(S.p)?' · cada nula descuenta 1 punto':''}</p><button id="ini" class="tap go">Iniciar</button>`;}
     else{
       const e=it(),prog=e.seg?Math.min(100,live()/(e.seg*10)):Math.min(100,S.rep/e.reps*100);
       h+=`<div class="tags">${S.b.tipo==='amrap'?`<span class="tag">Vuelta ${S.vueltas+1}</span>`:''}${S.fase?'<span class="tag cap">Castigo</span>':''}${S.aviso?'<span class="tag cap">Pasó por tiempo sin repetir</span>':''}</div>
       <div class="top"><div class="ex">${esc(e.nombre)} ${e.reps?'':fmtS(e.seg)}</div><div class="tm" id="tm"></div></div>
       ${S.b.mueve&&!S.fase?'<div id="st" class="sub"></div>':''}
-      <div class="bar" id="bar"><i style="width:${prog}%"></i></div><div class="sub r">${fr(W())}/${T()} en total</div>`;
+       <div class="bar" id="bar"><i style="width:${prog}%"></i></div><div class="sub r">${fr(Wnet())}/${T()} ${nulasRestan(S.p)?'puntos netos':'en total'}${nulasRestan(S.p)&&S.nulas?' · '+S.nulas+' nula(s) descuentan':''}</div>`;
       h+=e.seg?`<button id="iso" class="tap iso"><span id="isot"></span><small id="isol"></small></button>`:`<button id="tap" class="tap">${S.rep}<small>de ${e.reps}</small></button><button id="nu" class="nula">${ic('ban')}Nula<em>${S.nulas}</em></button>`;
       h+=`<div class="row ctl"><button id="un" class="sec">${ic('undo')}Deshacer</button>${!S.fase&&e.reps&&e.castigo?`<button id="ro" class="sec wine">${ic('alert')}Rompió</button>`:''}${S.fase?'':`<button id="sk" class="sec">${ic('skip')}Saltar</button>`}<button id="te" class="sec">${ic('stop')}Terminar</button></div>`;
       h+=sigue();
     }
     $('#j').innerHTML=h;
-    if(S.done)heroBg($('#j .hero'),S.a.foto);
+     if(S.done)heroBg($('#j .hero'),miembrosEntidad(S.a)[0]?.foto||S.a.foto);
     const q=(s,f)=>{const x=$(s);if(x)x.onclick=f;};
     const pd=(s,f)=>{const x=$(s);if(x)x.onpointerdown=e=>{e.preventDefault();f();};};
     q('#otro',()=>{S=null;setup();});
@@ -1223,7 +1367,7 @@ function juez(){
     q('#ro',()=>{S.hist.push(snap());S.rompe++;S.hold=S.rep;S.fase=1;S.rep=0;S.acc=0;guarda();pinta();});
     q('#sk',async()=>{if(!(await ask('¿Saltar este ejercicio con lo logrado?',{title:'Saltar ejercicio',ok:'Saltar'})))return;S.hist.push(snap());if(S.t1){S.acc+=Date.now()-S.t1;S.t1=null;}adv(cur());});
     q('#un',()=>{if(S.t1)return;const x=S.hist.pop();if(x){Object.assign(S,x);guarda();pinta();}});
-    q('#te',async()=>{if(await ask('¿Terminar ahora?',{title:'Terminar bloque',ok:'Terminar',danger:true}))fin(false,el());});
+    q('#te',async()=>{if(await ask('¿Terminar ahora?',{title:'Terminar etapa',ok:'Terminar',danger:true}))fin(false,el());});
     tick();
   };
   D=datos(opts,true);
@@ -1231,18 +1375,96 @@ function juez(){
 }
 function atleta(id){
   app.innerHTML=nav()+`<div class="wrap" id="pf"></div>`;
-  datos(D=>{if(D.ev.pagado===false){$('#pf').innerHTML='<p class="sub">Evento en preparación.</p>';return;}const a=D.a.find(x=>x.id===id);if(!a){$('#pf').innerHTML='<p class="sub">Cargando atleta…</p>';return;}
-    const gs=D.p.map(p=>({p,rs:D.r.filter(r=>r.atletaId===id&&r.pruebaId===p.id).sort((x,y)=>(x.bloque||0)-(y.bloque||0))})).filter(g=>g.rs.length);
-    $('#pf').innerHTML=`<div class="hero">${av(a.foto,'lg')}<div><h2>${esc(a.nombre)}</h2><div class="tags">${[a.cat,a.club,a.lugar,a.edad?a.edad+' años':''].filter(Boolean).map(x=>`<span class="tag lt">${esc(x)}</span>`).join('')}</div></div></div>${a.desc?`<p class="desc">${esc(a.desc)}</p>`:''}
-    <div class="psum"><table><tr><th>Categoría</th><th>Bloque</th><th>Resultado</th><th>Tiempo</th><th>Nulas</th></tr>${gs.map(g=>g.rs.map(r=>`<tr><td>${esc(g.p.nombre)}</td><td>${(r.bloque||0)+1} · ${TN[(bl(g.p)[r.bloque||0]||{}).tipo]||''}</td><td><b>${val(r,g.p)} ${uni(g.p)}</b></td><td>${fmtD(r.tiempo||0)}</td><td>${r.nulas||0}</td></tr>`).join('')).join('')}</table></div>
+  datos(D=>{if(D.ev.pagado===false){$('#pf').innerHTML='<p class="sub">Competencia en preparación.</p>';return;}const a=D.a.find(x=>x.id===id);if(!a){$('#pf').innerHTML='<p class="sub">Cargando atleta…</p>';return;}
+    const gs=D.p.map(p=>({p,rs:D.r.filter(r=>(r.atletaId===id||(r.atletaIds||[]).includes(id))&&r.pruebaId===p.id).sort((x,y)=>(x.bloque||0)-(y.bloque||0))})).filter(g=>g.rs.length);
+    $('#pf').innerHTML=`<div class="hero">${av(a.foto,'lg')}<div><h2>${esc(a.nombre)}</h2><div class="tags">${[a.cat,a.equipoNombre?'Equipo '+a.equipoNombre:'',a.club,a.lugar,a.edad?a.edad+' años':''].filter(Boolean).map(x=>`<span class="tag lt">${esc(x)}</span>`).join('')}</div></div></div>${a.desc?`<p class="desc">${esc(a.desc)}</p>`:''}
+    <div class="psum"><table><tr><th>Categoría</th><th>Etapa</th><th>Resultado</th><th>Tiempo</th><th>Nulas</th></tr>${gs.map(g=>g.rs.map(r=>`<tr><td>${esc(g.p.nombre)}${r.equipoNombre?`<small>${esc(r.equipoNombre)} · ${esc(r.nombre||'')}</small>`:''}</td><td>${(r.bloque||0)+1} · ${TN[(bl(g.p)[r.bloque||0]||{}).tipo]||''}</td><td><b>${val(r,g.p)} ${uni(g.p)}</b></td><td>${fmtD(r.tiempo||0)}</td><td>${r.nulas||0}</td></tr>`).join('')).join('')}</table></div>
     <h2>Desempeño</h2><button class="sec" id="pdf">${ic('download')}Descargar PDF</button><div class="cols">${gs.map(g=>`<h3 class="gt">${esc(g.p.nombre)} · ${Math.round(g.rs.reduce((s,r)=>s+val(r,g.p),0)*100)/100} ${uni(g.p)}</h3>${g.rs.map(r=>bloqueSum(r,g.p)).join('')}`).join('')||'<p class="sub">Aún no tiene resultados.</p>'}</div>`;$('#pdf').onclick=()=>print();heroBg($('#pf .hero'),a.foto);});
 }
+const reautenticaBorrado=async password=>{
+  const providers=(user.providerData||[]).map(x=>x.providerId);
+  if(providers.includes('password')){
+    if(!password)throw new Error('Escribe tu contraseña para confirmar la identidad.');
+    const c=firebase.auth.EmailAuthProvider.credential(mail(),password);await user.reauthenticateWithCredential(c);user=auth.currentUser||user;return;
+  }
+  if(providers.includes('google.com')){
+    const p=new firebase.auth.GoogleAuthProvider();p.setCustomParameters({prompt:'select_account'});await user.reauthenticateWithPopup(p);user=auth.currentUser||user;return;
+  }
+  throw new Error('Por seguridad, cierra sesión y vuelve a entrar antes de eliminar la cuenta.');
+};
+async function ejecutarBorradoCuenta(password){
+  if(isSuper())throw new Error('La cuenta principal de superadministración no se puede borrar desde la app.');
+  const mailActual=mail(),uid=user.uid;
+  const adminOrgs=ORGS.filter(o=>(o.admins||[]).includes(mailActual));
+  const sola=adminOrgs.filter(o=>new Set((o.admins||[]).filter(Boolean)).size<2);
+  if(sola.length)throw new Error('Antes de borrar tu cuenta, agrega al menos otro administrador en: '+sola.map(o=>o.nombre).join(', ')+'. Después podrás eliminarte sin dejar la organización sin responsable.');
+  const soloEvento=MIS.filter(e=>(e.admins||[]).includes(mailActual)&&!((ORGS.find(o=>o.id===e.organizacionId)?.admins||[]).some(a=>a!==mailActual))&&new Set((e.admins||[]).filter(Boolean)).size<2);
+  if(soloEvento.length)throw new Error('Antes de borrar tu cuenta, agrega otro administrador a: '+soloEvento.map(e=>e.nombre).join(', ')+'.');
+  await reautenticaBorrado(password);
+  const [sols,res]=await Promise.all([
+    db.collection('solicitudes').where('uid','==',uid).get(),
+    db.collection('resultados').where('juezUid','==',uid).get()
+  ]);
+  const curso=res.docs.filter(d=>d.data().done!==true);
+  if(curso.length)throw new Error('Tienes '+curso.length+' conteo(s) sin cerrar. Pide al administrador que los cierre o reasigne y vuelve a intentar.');
+  const ops=[],del=ref=>ops.push({tipo:'del',ref}),upd=(ref,data)=>ops.push({tipo:'upd',ref,data});
+  MIS.forEach(e=>{
+    const x={};if((e.miembros||[]).includes(mailActual))x.miembros=firebase.firestore.FieldValue.arrayRemove(mailActual);
+    if((e.admins||[]).includes(mailActual))x.admins=firebase.firestore.FieldValue.arrayRemove(mailActual);
+    if(Object.keys(x).length)upd(db.collection('eventos').doc(e.id),x);
+  });
+  res.docs.forEach(d=>upd(d.ref,{juezUid:firebase.firestore.FieldValue.delete(),juez:'Juez eliminado',juezFoto:firebase.firestore.FieldValue.delete()}));
+  sols.docs.forEach(d=>{const r=d.data();del(d.ref);if(r.orgId)del(db.collection('organizaciones').doc(r.orgId).collection('solicitudes').doc(d.id));});
+  ORGS.forEach(o=>{
+    const x={};if((o.miembros||[]).includes(mailActual))x.miembros=firebase.firestore.FieldValue.arrayRemove(mailActual);
+    if((o.admins||[]).includes(mailActual))x.admins=firebase.firestore.FieldValue.arrayRemove(mailActual);
+    if(Object.keys(x).length)upd(db.collection('organizaciones').doc(o.id),x);
+  });
+  del(db.collection('jueces').doc(uid));
+  for(let i=0;i<ops.length;i+=400){const b=db.batch();ops.slice(i,i+400).forEach(o=>o.tipo==='del'?b.delete(o.ref):b.update(o.ref,o.data));await b.commit();}
+  await user.delete();
+  try{await auth.signOut();}catch(e){}
+}
+function confirmarBorradoCuenta(){
+  const hasPassword=(user.providerData||[]).some(x=>x.providerId==='password');
+  const B=modalBox(`<div class="mhead"><h3>Eliminar mi cuenta</h3><button class="x" data-close aria-label="Cerrar">✕</button></div>
+    <p class="msub">Esta acción es permanente. Se eliminarán tu acceso, perfil y membresías. Tus resultados finalizados se conservarán para no alterar rankings, pero el juez aparecerá como “Juez eliminado”. No se borrarán competencias, atletas ni resultados de la organización.</p>
+    <p class="sub">Si eres el único administrador de una organización o competencia, primero agrega a otra persona como administrador. Los conteos sin cerrar deben terminarse o reasignarse.</p>
+    ${hasPassword?'<div class="lab">Contraseña actual</div><input id="delpass" type="password" autocomplete="current-password" placeholder="Contraseña">':''}
+    <div class="lab">Escribe <b>ELIMINAR</b> para confirmar</div><input id="delword" autocomplete="off" placeholder="ELIMINAR">
+    <div class="mrow"><button type="button" class="sec" data-close>Cancelar</button><button type="button" id="delacct" class="btn-danger">Eliminar definitivamente</button></div>`);
+  B.body.querySelector('#delacct').onclick=async()=>{
+    const word=B.body.querySelector('#delword').value.trim();if(word!=='ELIMINAR')return toast('Escribe ELIMINAR para confirmar.','err');
+    const b=B.body.querySelector('#delacct');b.disabled=true;b.textContent='Eliminando…';
+    try{await ejecutarBorradoCuenta(hasPassword?B.body.querySelector('#delpass').value:'');B.close();toast('Cuenta eliminada.');location.hash='#/competencias';}
+    catch(x){b.disabled=false;b.textContent='Eliminar definitivamente';toast(x.message||'No se pudo eliminar la cuenta. ('+(x.code||'error')+')','err');}
+  };
+}
 function perfil(){
-  app.innerHTML=nav()+`<div class="wrap"><h2>Mi perfil de juez</h2><input id="pn" placeholder="Tu nombre" value="${esc(user.displayName||'')}">${fpHTML()}<button id="gp">Guardar</button></div>`;
+  setT('Mi perfil');
+  const orgList=ORGS.map(o=>{const admin=isOrgAdmin(o),n=MIS.filter(e=>e.organizacionId===o.id).length;return `<li class="hubitem"><a href="#/o/${o.id}"><span class="hubtitle"><b>${esc(o.nombre)}</b><small>${esc([o.deporte,o.ubicacion||'Sin sede'].filter(Boolean).join(' · '))} · ${admin?'Administrador':'Miembro'} · ${n} competencia(s)</small></span>${ic('chev')}</a></li>`;}).join('')||`<li class="plain">${empty('building','Aún no tienes organizaciones','Crea una o solicita unirte a una existente.',`<a class="btnlink sec" href="#/organizaciones">${ic('building')}Ver organizaciones</a>`)}</li>`;
+  const card=e=>{
+    const admin=isEventAdmin(e),org=ORGS.find(o=>o.id===e.organizacionId),h='#/e/'+e.id;
+    const acts=[`<a class="hublink" href="${h}/ranking">Ranking</a>`,`<a class="hublink" href="${h}/atletas">Atletas</a>`];
+    if(e.pagado!==false)acts.push(`<a class="hublink" href="${h}/juez">Juzgar</a>`);
+    if(admin){if(e.pagado===false)acts.push(`<a class="hublink" href="${h}/pago">Activar y pagar</a>`);else acts.push(`<a class="hublink" href="${h}/admin">Panel</a>`,`<a class="hublink" href="${h}/admin?sec=sp">Categorías</a>`,`<a class="hublink" href="${h}/admin?sec=sr">Resultados</a>`,`<a class="hublink" href="${h}/admin?sec=sj">Jueces</a>`);}
+    return `<li class="hubitem"><div class="hubtop"><a class="hubtitle" href="${h}/${admin?(e.pagado===false?'pago':'admin'):'juez'}"><b>${esc(e.nombre)}</b><small>${org?esc(org.nombre)+' · ':''}${admin?'Administrador':'Juez'} · ${e.pagado===false?'Pendiente de pago':e.juezLink?'En vivo':'Publicado'}</small></a>${ic('chev')}</div><div class="hublinks">${acts.join('')}</div></li>`;
+  };
+  const adminEvents=MIS.filter(isEventAdmin),judgeEvents=MIS.filter(e=>!isEventAdmin(e));
+  const group=(title,desc,events)=>events.length?`<section class="hubgroup"><h3>${esc(title)}</h3><p class="sub">${esc(desc)}</p><ul>${events.map(card).join('')}</ul></section>`:'';
+  app.innerHTML=nav()+`<div class="wrap">
+    ${verifyBanner()}<h2>Mi perfil</h2><section class="profilebox"><h3>Cuenta y perfil de juez</h3><label class="lab" for="pn">Nombre</label><input id="pn" placeholder="Tu nombre" value="${esc(user.displayName||'')}">${fpHTML()}<button id="gp">Guardar perfil</button><p class="sub">Cuenta: ${esc(maskMail(mail()))}</p></section>
+    <details class="ad hubsec"><summary><h2>Mis organizaciones <span class="tag">${ORGS.length}</span></h2></summary><div class="ab"><ul>${orgList}</ul><a class="btnlink sec" href="#/organizaciones">Ver organizaciones y solicitudes</a></div></details>
+    <details class="ad hubsec" open><summary><h2>Mis competencias <span class="tag">${MIS.length}</span></h2></summary><div class="ab">${group('Competencias que administro','Accesos de administración de tus organizaciones y competencias.',adminEvents)}${group('Competencias donde jueceo','Atletas, jueceo y ranking de las competencias que tienes asignadas.',judgeEvents)||(!MIS.length?empty('calendar','Aún no tienes competencias','Cuando te asignen una competencia aparecerá aquí.',`<a class="btnlink sec" href="#/organizaciones">${ic('building')}Ver organizaciones</a>`):'')}</div></details>
+    <section class="dangerzone"><h3>Zona de cuenta</h3><p class="sub">Eliminar la cuenta retira tus accesos. Los resultados históricos se conservan anonimizados para proteger los rankings.</p><button id="del-account" class="btn-danger">Eliminar mi cuenta</button></section>
+  </div>`;
   let ini=0;
+  const rever=$('#rever');if(rever)rever.onclick=reenviarVerificacion;
   datos(D=>{if(!ini&&D.ok.j){ini=1;fpSet($('.fp'),(D.j.find(x=>x.id===user.uid)||{}).foto||'');}},true);
-  $('#gp').onclick=()=>{const n=$('#pn').value.trim();if(!n)return toast('Escribe tu nombre.','err');
-    user.updateProfile({displayName:n});db.collection('jueces').doc(user.uid).set({nombre:n,foto:$('.fp').dataset.v||''},{merge:true});toast('Perfil guardado');};
+  $('#gp').onclick=async()=>{const n=$('#pn').value.trim();if(!n)return toast('Escribe tu nombre.','err');
+    try{await user.updateProfile({displayName:n});await db.collection('jueces').doc(user.uid).set({nombre:n,foto:$('.fp').dataset.v||''},{merge:true});toast('Perfil guardado');}
+    catch(x){toast('No se pudo guardar el perfil ('+(x.code||x.message)+').','err');}};
+  $('#del-account').onclick=confirmarBorradoCuenta;
 }
 auth.getRedirectResult().catch(e=>{const c=(e&&e.code)||'';if(!c||c==='auth/no-auth-event')return;try{sessionStorage.setItem('jcerr',errAuth(e));if(location.hash==='#/login'||location.hash==='#/registro')route();}catch(x){}});
 // Confirma el correo sin botones: al volver a la app o cambiar de pestaña.

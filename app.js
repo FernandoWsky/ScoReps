@@ -35,7 +35,8 @@ const cargaORGS=async()=>{ORGS=[];if(!user||!user.email)return;const seen=new Se
   try{const q=isSuper()?db.collection('organizaciones'):db.collection('organizaciones').where('miembros','array-contains',mail());const s=await q.get();s.docs.forEach(d=>{ORGS.push({id:d.id,...d.data()});seen.add(d.id);});}catch(e){}
   try{const ids=[...new Set(MIS.map(e=>e.organizacionId).filter(id=>id&&!seen.has(id)))];await Promise.all(ids.map(async id=>{try{const d=await db.collection('organizaciones').doc(id).get();if(d.exists){ORGS.push({id:d.id,...d.data()});seen.add(id);}}catch(e){}}));}catch(e){}
   ORGS.sort((a,b)=>(a.creado||0)-(b.creado||0)||String(a.nombre||'').localeCompare(String(b.nombre||'')));};
-const cargaEventosAdminOrg=async()=>{if(!user)return;const orgs=ORGS.filter(isOrgAdmin);for(const o of orgs){try{const s=await db.collection('eventos').where('organizacionId','==',o.id).get();mezclaEventos(s.docs);}catch(e){}}
+const cargaEventosOrgs=async()=>{if(!user)return;const orgs=ORGS.filter(o=>isSuper()||isOrgAdmin(o)||(o.miembros||[]).includes(mail()));
+  await Promise.all(orgs.map(async o=>{try{const s=await db.collection('eventos').where('organizacionId','==',o.id).get();mezclaEventos(s.docs);}catch(e){}}));
   MIS.sort((a,b)=>(a.creado||0)-(b.creado||0));};
 const sincronizaMiembrosOrg=async(orgId,{silencioso=true}={})=>{
   const o=ORGS.find(x=>x.id===orgId);if(!isOrgAdmin(o))return false;
@@ -56,7 +57,7 @@ const cargaSolicitudes=async()=>{MISREQ=[];ORGREQ=[];if(!user||!user.email)retur
   try{const s=await db.collection('solicitudes').where('uid','==',user.uid).get();MISREQ=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.creado||0)-(a.creado||0));}catch(e){}
   const admins=ORGS.filter(o=>(o.admins||[]).includes(mail()));
   try{const bloques=await Promise.all(admins.map(async o=>{try{const s=await db.collection('organizaciones').doc(o.id).collection('solicitudes').where('estado','==','pendiente').get();return s.docs.map(d=>({id:d.id,orgId:o.id,...d.data()}));}catch(e){return [];}}));ORGREQ=bloques.flat();}catch(e){}};
-const cargaTodo=async()=>{await cargaMIS();await cargaORGS();await cargaEventosAdminOrg();await cargaORGSPUB();await cargaSolicitudes();};
+const cargaTodo=async()=>{await cargaMIS();await cargaORGS();await cargaEventosOrgs();await cargaORGSPUB();await cargaSolicitudes();};
 const refrescaAuth=async()=>{if(!user)return false;try{await user.reload();}catch(e){}if(user.emailVerified)try{await user.getIdToken(true);}catch(e){}return !!user.emailVerified;};
 const autoVerifica=async()=>{if(!user||user.emailVerified||isSuper()||document.hidden)return;if(await refrescaAuth()){await cargaTodo();toast('Correo verificado. Tus permisos ya están activos.');route();}};
 const net=()=>document.body.classList.toggle('off',!navigator.onLine);
@@ -130,9 +131,9 @@ const exportar=async(D,pid)=>{
   const X=window.XLSX,wb=X.utils.book_new(),used=new Set(),A=id=>D.a.find(a=>a.id===id)||{};
   const nm=t=>{const b=t.replace(/[\\\/?*\[\]:]/g,' ').trim().slice(0,27);let n=b,i=2;while(used.has(n.toLowerCase()))n=b.slice(0,25)+' '+i++;used.add(n.toLowerCase());return n;};
   (pid?D.p.filter(p=>p.id===pid):D.p).forEach(p=>{
-    const {rows,pos,u}=calc(D,p.id,'','all');
-      X.utils.book_append_sheet(wb,X.utils.json_to_sheet(rows.map((o,i)=>{const ms=(o.atletaIds||[o.id]).map(A);return {Lugar:pos[i],Atleta:o.n,Equipo:o.equipoNombre||'',Integrantes:ms.map(a=>a.nombre).filter(Boolean).join(' + '),Club:[...new Set(ms.map(a=>a.club).filter(Boolean))].join(' / '),Origen:[...new Set(ms.map(a=>a.lugar).filter(Boolean))].join(' / '),['Puntaje ('+u+')']:o.s,'Tiempo total (s)':o.t,Nulas:o.nu,Etapas:o.k+'/'+o.nb,Desglose:o.pt.sort((x,y)=>x[0]-y[0]).map(x=>Math.round(x[1]*100)/100).join(' + ')};})),nm('Ranking '+p.nombre));
-    const det=D.r.filter(r=>r.pruebaId===p.id).map(r=>{const b=bl(p)[r.bloque||0]||{};return {Atleta:r.nombre,Etapa:(r.bloque||0)+1,Tipo:TN[b.tipo]||'',Puntaje:val(r,p),Unidad:uni(p),Repeticiones:r.reps||0,'Tiempo (s)':r.tiempo||0,Nulas:r.nulas||0,Rupturas:r.rompe||0,Estado:r.done?(r.completo?'Completa':'Terminada'):'En curso',Juez:r.juez||'',Fecha:r.fin?new Date(r.fin).toLocaleString('es-MX'):''};});
+    const max=esMax(p),{rows,pos,u}=calc(D,p.id,'','all');
+      X.utils.book_append_sheet(wb,X.utils.json_to_sheet(rows.map((o,i)=>{const ms=(o.atletaIds||[o.id]).map(A);return {Lugar:pos[i],Atleta:o.n,Equipo:o.equipoNombre||'',Integrantes:ms.map(a=>a.nombre).filter(Boolean).join(' + '),Club:[...new Set(ms.map(a=>a.club).filter(Boolean))].join(' / '),Origen:[...new Set(ms.map(a=>a.lugar).filter(Boolean))].join(' / '),Modalidad:modoNombre(p),[max?'Marca ('+u+')':'Puntaje ('+u+')']:o.s,'Tiempo total (s)':o.t,Nulas:o.nu,Etapas:o.k+'/'+o.nb,Desglose:o.pt.sort((x,y)=>x[0]-y[0]).map(x=>Math.round(x[1]*100)/100).join(' + ')};})),nm('Ranking '+p.nombre));
+    const det=D.r.filter(r=>r.pruebaId===p.id).map(r=>{const b=bl(p)[r.bloque||0]||{};return {Atleta:r.nombre,Etapa:max?modoNombre(p):(r.bloque||0)+1,Tipo:max?modoNombre(p):(TN[b.tipo]||''),Modalidad:modoNombre(p),Marca:val(r,p),Unidad:uni(p),Repeticiones:r.reps||0,Segundos:r.segundos??'','Tiempo (s)':r.tiempo||0,Nulas:r.nulas||0,Rupturas:r.rompe||0,Estado:r.done?(r.completo?'Completa':'Terminada'):'En curso',Juez:r.juez||'',Fecha:r.fin?new Date(r.fin).toLocaleString('es-MX'):''};});
     X.utils.book_append_sheet(wb,X.utils.json_to_sheet(det),nm('Detalle '+p.nombre));
   });
   if(!wb.SheetNames.length)return toast('No hay categorías que exportar.','err');
@@ -327,6 +328,33 @@ async function cambiarPago(id,val){
   await cargaTodo();toast(val?'Competencia marcada como pagada':'Competencia marcada como pendiente');return true;
 }
 
+// ---------- Menú único de acciones por competencia ----------
+const menuEvento=(e,refrescar=route)=>{
+  const soyAdmin=isEventAdmin(e),pagado=e.pagado!==false,base='#/e/'+e.id;
+  const L=[
+    {k:'abrir',t:soyAdmin?'Abrir panel':'Juzgar',ic:'chev',fn:()=>location.hash=base+(soyAdmin?'/admin':'/juez')},
+    {k:'rank',t:'Ver ranking',ic:'trophy',fn:()=>location.hash=base+'/ranking'},
+    {k:'atl',t:'Ver atletas',ic:'users',fn:()=>location.hash=base+'/atletas'}
+  ];
+  if(pagado)L.push({k:'juzgar',t:'Juzgar',ic:'timer',fn:()=>location.hash=base+'/juez'});
+  if(soyAdmin&&pagado)L.push({sep:1},
+    {k:'cat',t:'Categorías',ic:'sliders',fn:()=>location.hash=base+'/admin?sec=sp'},
+    {k:'res',t:'Resultados',ic:'trophy',fn:()=>location.hash=base+'/admin?sec=sr'},
+    {k:'jue',t:'Jueces',ic:'users',fn:()=>location.hash=base+'/admin?sec=sj'}
+  );
+  L.push({sep:1},
+    {k:'qr',t:'Compartir ranking (QR)',ic:'qr',fn:()=>compartir(e.nombre||'Ranking',rankLink(e.id))},
+    {k:'cp',t:'Copiar enlace del ranking',ic:'link',fn:()=>copyText(rankLink(e.id))}
+  );
+  if(soyAdmin&&e.juezLink)L.push({k:'uj',t:'Copiar enlace para jueces',ic:'users',fn:()=>copyText(juezLink(e.id),'Enlace para jueces copiado')});
+  if(soyAdmin&&pagado)L.push({k:'live',t:e.juezLink?'Apagar En vivo':'Activar En vivo',ic:'timer',fn:async()=>{if(await cambiarVivo(e.id,e.juezLink!==true))refrescar();}});
+  if(soyAdmin&&!pagado)L.push({k:'pg',t:'Activar / pagar competencia',ic:'alert',fn:()=>location.hash=base+'/pago'});
+  if(isSuper()&&!pagado)L.push({k:'ok',t:'Marcar como pagada',ic:'trophy',fn:async()=>{if(await ask('¿Marcar esta competencia como pagada y desbloquear su panel?',{title:'Marcar pagada',ok:'Marcar pagada'})){await cambiarPago(e.id,true);refrescar();}}});
+  if(soyAdmin)L.push({k:'ed',t:'Editar competencia',ic:'sliders',fn:()=>eventoModal({ev:e,onSaved:refrescar})});
+  if(isSuper())L.push({sep:1},{k:'del',t:'Borrar competencia',ic:'ban',danger:true,fn:async()=>{if(await borrarEvento(e.id))refrescar();}});
+  return L;
+};
+
 // ---------- Crear / editar evento en su propio cuadro ----------
 function eventoModal({ev=null,orgId='',onSaved=null}={}){
   if(!isVerified())return verifica();
@@ -435,18 +463,17 @@ const drawerLink=(href,icn,txt,on,extra='')=>`<a href="${href}"${on?' class="on"
 const drawer=()=>{
   const h=location.hash||'#/',secs=[];
   if(EV){
-    const it=[drawerLink(evHash('ranking'),'trophy','Ranking',h===evHash('ranking'))];
-    it.push(drawerLink(evHash('atletas'),'users','Atletas',h===evHash('atletas')));
+    const it=[drawerLink(evHash('ranking'),'trophy','Ranking',h===evHash('ranking')),
+      drawerLink(evHash('atletas'),'users','Atletas',h===evHash('atletas'))];
     if(user&&evRole())it.push(drawerLink(evHash('juez'),'timer','Juzgar',h===evHash('juez')));
-     if(user&&isEvAdmin())it.push(drawerLink(evHash('admin'),'sliders','Panel de la competencia',h===evHash('admin')||h.startsWith(evHash('admin')+'?')));
+    if(user&&isEvAdmin())it.push(drawerLink(evHash('admin'),'sliders','Panel de la competencia',h===evHash('admin')||h.startsWith(evHash('admin')+'?')));
     if(user&&isEvAdmin()&&!evPagado())it.push(drawerLink(evHash('pago'),'alert','Activar y pagar',h===evHash('pago')));
-     secs.push(['Competencia actual',it]);
+    secs.push(['Competencia actual',it]);
   }
   const gen=[drawerLink('#/competencias','trophy','Competencias',h==='#/'||h==='#/competencias')];
   if(user)gen.push(
     drawerLink('#/eventos','calendar','Mis competencias',h==='#/eventos'),
-    drawerLink('#/organizaciones','building','Organizaciones',h==='#/organizaciones'||h.startsWith('#/o/'),ORGREQ.length?`<i class="dbadge">${ORGREQ.length}</i>`:''),
-    drawerLink('#/perfil','user','Perfil',h==='#/perfil')
+    drawerLink('#/organizaciones','building','Organizaciones',h==='#/organizaciones'||h.startsWith('#/o/'),ORGREQ.length?`<i class="dbadge">${ORGREQ.length}</i>`:'')
   );
   else gen.push(drawerLink('#/login','in','Entrar',h==='#/login'),drawerLink('#/registro','plus','Crear cuenta',h==='#/registro'));
   secs.push(['General',gen]);
@@ -455,7 +482,7 @@ const drawer=()=>{
     drawerLink('#/privacidad','shield','Privacidad',h==='#/privacidad'),
     drawerLink('#/terminos','info','Términos',h==='#/terminos')
   ]]);
-  const ub=user?`<div class="duser"><span class="dav">${user.photoURL?`<img src="${esc(user.photoURL)}" alt="">`:esc((user.displayName||mail()||'?').trim().slice(0,1).toUpperCase())}</span><span class="dutx"><b>${esc(user.displayName||'Mi cuenta')}</b><small>${esc(maskMail(mail()))}</small></span>${isVerified()?'<span class="badge ok">Verificado</span>':'<span class="badge warn">Sin verificar</span>'}</div>`:'';
+  const ub=user?`<a class="duser" href="#/perfil" aria-label="Mi perfil"><span class="dav">${user.photoURL?`<img src="${esc(user.photoURL)}" alt="">`:esc((user.displayName||mail()||'?').trim().slice(0,1).toUpperCase())}</span><span class="dutx"><b>${esc(user.displayName||'Mi cuenta')}</b><small>${esc(maskMail(mail()))}</small></span>${isVerified()?'<span class="badge ok">Verificado</span>':'<span class="badge warn">Sin verificar</span>'}<span class="dgo">${ic('chev')}</span></a>`:'';
   return `<div id="drawer" class="drawer" aria-hidden="true"><div class="dscrim" data-dclose></div><aside class="dpanel" role="dialog" aria-modal="true" aria-label="Menú principal" tabindex="-1"><div class="dtop"><img src="brand-wordmark-white.png?v=25" alt="ScoReps"><button type="button" class="dclose" data-dclose aria-label="Cerrar menú">${ic('x')}</button></div>${ub}<nav class="dnav" aria-label="Menú principal">${secs.map(([t,it])=>`<div class="dgroup"><h3>${esc(t)}</h3>${it.join('')}</div>`).join('')}</nav><div class="dfoot"><span>ScoReps v${APP_VERSION}</span>${user?'<button type="button" class="dout" data-out>Cerrar sesión</button>':'<a href="#/login">Entrar</a>'}</div></aside></div>`;
 };
 const nav=()=>{
@@ -491,6 +518,8 @@ document.addEventListener('click',async e=>{
   if(e.target.closest('#drawer a[href]'))cerrarDrawer(false);
   const sok=e.target.closest('[data-sol-ok]'),sno=e.target.closest('[data-sol-no]');
   if(sok||sno){e.preventDefault();return resolverSolicitud(sok?sok.dataset.solOk:sno.dataset.solNo,!!sok);}
+  const shide=e.target.closest('[data-sol-hide]');
+  if(shide){e.preventDefault();return borrarSolicitud(shide.dataset.solHide);}
   const qf=e.target.closest('.qf');if(qf){fpSet(qf.closest('.fp'),'');return;}
   const d=e.target.dataset;
   if(d&&d.c&&await ask('¿Borrar este elemento?')){
@@ -750,20 +779,6 @@ function eventos(){
     const parts=section('Competencias que administro','Competencias de las organizaciones donde tienes permisos de administración.',admin)+section('Competencias de mis organizaciones','Competencias donde participas como juez.',juez);
     $('#le').innerHTML=parts||`<div class="plain">${empty('calendar','Aún no tienes competencias',puedeCrear?'Crea una competencia desde una organización que administras.':'Cuando el administrador te asigne a una competencia de tu organización, aparecerá aquí.',puedeCrear?`<button class="sec" data-new>${ic('plus')}Crear competencia</button>`:`<a class="btnlink sec" href="#/organizaciones">${ic('building')}Ver organizaciones</a>`)}</div>`;
   };
-  const items=e=>{
-    const soyAdmin=isEventAdmin(e),pagado=e.pagado!==false,L=[
-      {k:'abrir',t:soyAdmin?'Abrir panel':'Juzgar',ic:'chev',fn:()=>location.hash='#/e/'+e.id+(soyAdmin?'/admin':'/juez')},
-      {k:'qr',t:'Compartir ranking (QR)',ic:'qr',fn:()=>compartir(e.nombre||'Ranking',rankLink(e.id))},
-      {k:'cp',t:'Copiar enlace del ranking',ic:'link',fn:()=>copyText(rankLink(e.id))}
-    ];
-    if(soyAdmin&&e.juezLink)L.push({k:'uj',t:'Copiar enlace para jueces',ic:'users',fn:()=>copyText(juezLink(e.id),'Enlace para jueces copiado')});
-    if(soyAdmin)L.push({k:'live',t:e.juezLink?'Apagar En vivo':'Activar En vivo',ic:'timer',fn:async()=>{if(await cambiarVivo(e.id,e.juezLink!==true))pinta();}});
-    if(soyAdmin&&!pagado)L.push({k:'pg',t:'Activar / pagar competencia',ic:'alert',fn:()=>location.hash='#/e/'+e.id+'/pago'});
-    if(sup&&!pagado)L.push({k:'ok',t:'Marcar como pagada',ic:'trophy',fn:async()=>{if(await ask('¿Marcar esta competencia como pagada y desbloquear su panel?',{title:'Marcar pagada',ok:'Marcar pagada'})){await cambiarPago(e.id,true);pinta();}}});
-    if(soyAdmin)L.push({k:'ed',t:'Editar competencia',ic:'sliders',fn:()=>eventoModal({ev:e,onSaved:pinta})});
-    if(sup)L.push({sep:1},{k:'del',t:'Borrar competencia',ic:'ban',danger:true,fn:async()=>{if(await borrarEvento(e.id))pinta();}});
-    return L;
-  };
   const pintaCk=()=>{
     const box=$('#pc');if(!box)return;
     if(!guia){box.innerHTML='';return;}
@@ -787,7 +802,7 @@ function eventos(){
   const nev=$('#nev');if(nev)nev.onclick=()=>eventoModal({onSaved:pinta});
   $('#le').onclick=async e=>{
     const mb=e.target.closest('[data-menu]');
-    if(mb){const ev=MIS.find(x=>x.id===mb.dataset.menu);if(ev)abrirMenu(mb,items(ev));return;}
+    if(mb){const ev=MIS.find(x=>x.id===mb.dataset.menu);if(ev)abrirMenu(mb,menuEvento(ev,pinta));return;}
     if(e.target.closest('[data-new]'))return eventoModal({onSaved:pinta});
   };
   if(sup){
@@ -799,7 +814,15 @@ function eventos(){
   }
 }
 const solicBadge=s=>s==='aprobada'?'<span class="badge ok">Aprobada</span>':s==='rechazada'?'<span class="badge warn">Rechazada</span>':'<span class="badge live"><i></i>Pendiente</span>';
-const solicItem=(r,admin)=>`<li class="sreq"><span><b>${esc(r.nombre||r.email||'Solicitud')}</b><small>${esc(r.orgNombre||'')} · ${r.rol==='admin'?'Administrador':'Juez'}${r.mensaje?' · '+esc(r.mensaje):''}</small></span>${admin&&r.estado==='pendiente'?`<span class="sacts"><button class="del" data-sol-ok="${r.id}">Aprobar</button><button class="del" data-sol-no="${r.id}">Rechazar</button></span>`:solicBadge(r.estado)}</li>`;
+const solicItem=(r,admin)=>`<li class="sreq"><span><b>${esc(r.nombre||r.email||'Solicitud')}</b><small>${esc(r.orgNombre||'')} · ${r.rol==='admin'?'Administrador':'Juez'}${r.mensaje?' · '+esc(r.mensaje):''}${!admin&&r.estado==='aprobada'?' · Ya tienes acceso a sus competencias':''}</small></span>${admin&&r.estado==='pendiente'?`<span class="sacts"><button class="del" data-sol-ok="${r.id}">Aprobar</button><button class="del" data-sol-no="${r.id}">Rechazar</button></span>`:`<span class="sacts">${solicBadge(r.estado)}${!admin&&r.estado!=='pendiente'?`<button class="del" data-sol-hide="${r.id}" aria-label="Quitar mensaje de ${esc(r.orgNombre||'la organización')}">Quitar</button>`:''}</span>`}</li>`;
+async function borrarSolicitud(id){
+  if(!(await ask('¿Quitar este mensaje de tus solicitudes?',{title:'Quitar mensaje',ok:'Quitar',danger:true})))return;
+  try{await db.collection('solicitudes').doc(id).delete();}
+  catch(x){return toast('No se pudo quitar el mensaje ('+(x.code||x.message)+').','err');}
+  MISREQ=MISREQ.filter(r=>r.id!==id);
+  toast('Mensaje eliminado');
+  if(location.hash==='#/organizaciones')route();
+}
 async function resolverSolicitud(id,ok){
   const r=[...ORGREQ,...MISREQ].find(x=>x.id===id);if(!r)return;
   if(ok){
@@ -925,20 +948,6 @@ function organizacion(){
       return `<li class="evcard"><a class="evl" href="#/e/${e.id}/${soyAdmin?'admin':'juez'}"><span class="evnm"><b>${esc(e.nombre)}</b><small>${soyAdmin?'Administrador':'Juez'}</small></span><span class="evbadges">${estadoEv(e)}</span></a><button class="dots" data-menu="${e.id}" aria-label="Acciones de ${esc(e.nombre)}">⋯</button></li>`;
     }).join('')||`<li class="plain">${empty('calendar','Aún no hay competencias',adm?'Crea la primera y compártela con tus atletas.':'Si esta organización ya tiene competencias, pide a su administrador que actualice el acceso a ellas.',adm?`<button class="sec" data-new>${ic('plus')}Crear competencia</button>`:'')}</li>`;
   };
-  const items=e=>{
-    const soyAdmin=isEventAdmin(e),pagado=e.pagado!==false,L=[
-      {k:'abrir',t:soyAdmin?'Abrir panel':'Juzgar',ic:'chev',fn:()=>location.hash='#/e/'+e.id+(soyAdmin?'/admin':'/juez')},
-      {k:'qr',t:'Compartir ranking (QR)',ic:'qr',fn:()=>compartir(e.nombre||'Ranking',rankLink(e.id))},
-      {k:'cp',t:'Copiar enlace del ranking',ic:'link',fn:()=>copyText(rankLink(e.id))}
-    ];
-    if(soyAdmin&&e.juezLink)L.push({k:'uj',t:'Copiar enlace para jueces',ic:'users',fn:()=>copyText(juezLink(e.id),'Enlace para jueces copiado')});
-    if(soyAdmin)L.push({k:'live',t:e.juezLink?'Apagar En vivo':'Activar En vivo',ic:'timer',fn:async()=>{if(await cambiarVivo(e.id,e.juezLink!==true))route();}});
-    if(soyAdmin&&!pagado)L.push({k:'pg',t:'Activar / pagar competencia',ic:'alert',fn:()=>location.hash='#/e/'+e.id+'/pago'});
-    if(sup&&!pagado)L.push({k:'ok',t:'Marcar como pagada',ic:'trophy',fn:async()=>{if(await ask('¿Marcar esta competencia como pagada?',{title:'Marcar pagada',ok:'Marcar pagada'})){await cambiarPago(e.id,true);route();}}});
-    if(soyAdmin)L.push({k:'ed',t:'Editar competencia',ic:'sliders',fn:()=>eventoModal({ev:e,onSaved:()=>route()})});
-    if(sup)L.push({sep:1},{k:'del',t:'Borrar competencia',ic:'ban',danger:true,fn:async()=>{if(await borrarEvento(e.id))route();}});
-    return L;
-  };
   pinta();
   if(adm)sincronizaMiembrosOrg(ORG).then(async changed=>{if(changed&&location.hash==='#/o/'+ORG){await cargaTodo();route();}});
   const os=$('#osolic');
@@ -956,7 +965,7 @@ function organizacion(){
   };
   $('#le').onclick=async e=>{
     const mb=e.target.closest('[data-menu]');
-    if(mb){const ev=MIS.find(x=>x.id===mb.dataset.menu);if(ev)abrirMenu(mb,items(ev));return;}
+    if(mb){const ev=MIS.find(x=>x.id===mb.dataset.menu);if(ev)abrirMenu(mb,menuEvento(ev,pinta));return;}
     if(e.target.closest('[data-new]'))return eventoModal({orgId:ORG,onSaved:()=>route()});
   };
 }
@@ -1065,7 +1074,7 @@ function admin(seccionInicial=''){
       <button>Guardar competencia</button>
     </form>`,1)
    +sec('sa','Atletas',`<form id="fa"><div class="row"><input name="n" placeholder="Nombre" required><select name="c" id="ac"></select></div><div class="teamBox" id="teamBox" hidden><div class="lab">Clave / nombre del equipo</div><input name="equipo" id="eqkey" list="teamKeys" placeholder="Ej. Pareja 1"><datalist id="teamKeys"></datalist><p class="sub">Escribe la misma clave para cada integrante. Solo se asociarán atletas de la misma competencia y categoría.</p></div><div class="row"><input name="l" placeholder="De dónde es"><input name="g" placeholder="Club / gym"><input name="e" type="number" min="1" placeholder="Edad"></div><textarea name="d" rows="2" placeholder="Descripción (opcional)"></textarea>${fpHTML()}<button id="gat">Guardar atleta</button></form><div id="teamStatus"></div><ul id="la"></ul>`)
-    +sec('sp','Categorías',`<form id="fp"><input name="n" placeholder="Nombre de la categoría" required><select name="pun" id="punSel"><option value="reps">Puntuación por repeticiones (1 punto por repetición)</option><option value="pct">Puntuación por porcentaje (100 = rutina completa)</option><option value="maxreps">Max Reps · gana quien haga más repeticiones</option><option value="maxtime">Max Time · gana quien sostenga más segundos</option></select><p class="sub" id="modehelp">Para Max Reps y Max Time define un solo movimiento; no se usan etapas.</p><div class="lab">Atletas que compiten juntos</div><input name="tamEquipo" type="number" min="1" max="100" step="1" value="1"><p class="sub">1 = individual · 2 = parejas · 3 = tríos · 4 = cuartetos. También puedes indicar otro tamaño de equipo.</p><div id="blocksBox"><div id="bl"></div><button type="button" id="ab" class="sec">${ic('plus')}Agregar etapa</button></div><div id="maxBox" hidden><div class="lab">Movimiento a medir</div><input name="maxMov" placeholder="Ej. Pull Ups" autocomplete="off"><p class="sub">Escribe solo el movimiento. El juez contará repeticiones (Max Reps) o segundos (Max Time) hasta terminarlo.</p></div>
+    +sec('sp','Categorías',`<form id="fp"><input name="n" placeholder="Nombre de la categoría" required><select name="pun" id="punSel"><option value="reps">Puntuación por repeticiones (1 punto por repetición)</option><option value="pct">Puntuación por porcentaje (100 = rutina completa)</option><option value="maxreps">Max Reps · gana quien haga más repeticiones</option><option value="maxtime">Max Time · gana quien sostenga más segundos</option></select><p class="sub" id="modehelp">Para Max Reps y Max Time define un solo movimiento; no se usan etapas.</p><div class="lab">Atletas que compiten juntos</div><input name="tamEquipo" type="number" min="1" max="100" step="1" value="1"><p class="sub">1 = individual · 2 = parejas · 3 = tríos · 4 = cuartetos. También puedes indicar otro tamaño de equipo.</p><div id="blocksBox"><div id="bl"></div><button type="button" id="ab" class="sec">${ic('plus')}Agregar etapa</button></div><div id="maxBox" hidden><div class="lab">Movimiento a medir</div><input name="maxMov" placeholder="Ej. Pull Ups" autocomplete="off"><p class="sub" id="maxHelp">Escribe solo el movimiento. El juez contará repeticiones (Max Reps) o segundos (Max Time) hasta terminarlo.</p></div>
       <details class="ad toolsec"><summary><h3>Herramientas de puntuación</h3><small>Castigos, isométricos y repeticiones nulas</small></summary><div class="ab">
         <label class="chk"><input type="checkbox" name="nulasResta"> Cada repetición nula resta un punto</label>
         <div class="lab">Segundos mínimos para validar un isométrico</div><input name="isoMinSeg" type="number" min="0" step="0.5" value="0"><p class="sub">0 = el atleta debe completar todo el tiempo indicado. Con un mínimo, si el juez corta después de ese tiempo continuo, se cuenta como válido y se avanza; si corta antes, no suma y el siguiente intento empieza desde cero.</p>
@@ -1081,7 +1090,7 @@ function admin(seccionInicial=''){
     if(b){tp.value=b.tipo;cp.value=b.cap?b.cap/60:'';mv.value=b.mueve||'';d.querySelector('textarea').value=b.rutina.map(ser).join('\n');}
     sh();$('#bl').appendChild(d);};
    let actualizaEquipo=()=>{};
-   const syncMode=()=>{const f=$('#fp');if(!f)return;const max=esMax({pun:f.pun.value}),box=$('#maxBox'),bls=$('#blocksBox'),tools=f.querySelector('.toolsec'),help=$('#modehelp');if(box)box.hidden=!max;if(bls)bls.hidden=max;if(tools)tools.hidden=max;if(help)help.textContent=max?'Solo se mide un movimiento. No se usan etapas ni herramientas de puntuación.':'Define una o más etapas con sus ejercicios. Si eliges porcentaje, 100 puntos equivale a completar la rutina.';};
+   const syncMode=()=>{const f=$('#fp');if(!f)return;const m=f.pun.value,max=esMax({pun:m}),box=$('#maxBox'),bls=$('#blocksBox'),tools=f.querySelector('.toolsec'),help=$('#modehelp'),inp=f.querySelector('[name="maxMov"]'),mh=$('#maxHelp');if(box)box.hidden=!max;if(bls)bls.hidden=max;if(tools)tools.hidden=max;if(inp)inp.placeholder=m==='maxtime'?'Ej. Plancha':'Ej. Pull Ups';if(mh)mh.textContent=m==='maxtime'?'Escribe solo el isométrico. El juez medirá segundos con un cronómetro hasta que el atleta se detenga.':m==='maxreps'?'Escribe solo el movimiento. El juez contará repeticiones con un contador hasta que el atleta se detenga.':'Escribe solo el movimiento. El juez contará repeticiones (Max Reps) o segundos (Max Time) hasta terminarlo.';if(help)help.textContent=max?'Solo se mide un movimiento. No se usan etapas ni herramientas de puntuación.':'Define una o más etapas con sus ejercicios. Si eliges porcentaje, 100 puntos equivale a completar la rutina.';};
    const rsA=()=>{eda=null;const f=$('#fa');f.reset();fpSet($('#fa .fp'),'');$('#gat').textContent='Guardar atleta';actualizaEquipo();};
    const rsP=()=>{ed=null;const f=$('#fp');f.n.value='';f.pun.value='reps';f.querySelector('[name="tamEquipo"]').value='1';f.querySelector('[name="maxMov"]').value='';f.querySelector('[name="nulasResta"]').checked=false;f.querySelector('[name="isoMinSeg"]').value='0';f.querySelector('[name="penalizaIso"]').checked=false;f.querySelector('[name="castigoIso"]').value='';$('#bl').innerHTML='';addB();$('#gpr').textContent='Guardar categoría';syncMode();};
    actualizaEquipo=()=>{const box=$('#teamBox'),dl=$('#teamKeys'),c=$('#ac')&&$('#ac').value,p=(DD&&DD.p||[]).find(x=>x.nombre===c);if(!box)return;box.hidden=tamEquipo(p)<=1;if(dl)dl.innerHTML=[...new Set((DD&&DD.a||[]).filter(a=>a.cat===c).map(a=>a.equipoNombre||a.equipo||a.equipoKey).filter(Boolean))].map(k=>`<option value="${esc(k)}">`).join('');};
@@ -1189,11 +1198,12 @@ function publico(){
       const sb=$('#sb');if(sb)sb.value=blk;}
     if(!D.p.length){$('#t').innerHTML=empty('trophy','Aún no hay categorías','El organizador todavía no ha publicado categorías para esta competencia.');return;}
     const {rows,pos,u,A}=calc(D,sel,'',blk);
+    const maxCat=p&&esMax(p);
      const pod=rows.length?`<div class="pod">${[1,0,2].filter(i=>rows[i]).map(i=>{const o=rows[i],dest=(o.atletaIds||[])[0]||o.id;return `<a class="pd p${Math.min(pos[i],3)}" href="${evHash('atleta/'+dest)}"><span class="pos">${pos[i]}</span>${fotoEntidad(o)}<div class="n">${esc(o.n)}</div><div class="s">${o.s}</div><div class="m">${u}</div></a>`;}).join('')}</div>`:empty('trophy','Aún no hay resultados','En cuanto los jueces capturen conteos aparecerán aquí.');
-     const h=`<tr><th>#</th><th>Atleta / equipo</th><th>Puntaje (${u})</th><th>Etapas</th><th>Tiempo</th><th>Nulas</th></tr>`+rows.map((o,i)=>{
+     const h=`<tr><th>#</th><th>Atleta / equipo</th><th>${maxCat?'Marca':'Puntaje'} (${u})</th>${maxCat?'':'<th>Etapas</th>'}<th>Tiempo</th><th>Nulas</th></tr>`+rows.map((o,i)=>{
        const par=o.pt.sort((x,y)=>x[0]-y[0]).map(x=>Math.round(x[1]*100)/100);
        const dest=(o.atletaIds||[])[0]||o.id;
-       return `<tr style="animation-delay:${i*35}ms"><td><span class="rk">${pos[i]}</span></td><td>${fotoEntidad(o)}<a href="${evHash('atleta/'+dest)}">${esc(o.n)}</a>${o.equipoNombre?`<small class="d">${esc(o.equipoNombre)}</small>`:''}<small class="d">${esc(o.d.join(' · '))}</small></td><td><b>${o.s}</b>${par.length>1?`<small class="d">${par.join(' + ')}</small>`:''}</td><td>${o.k}/${o.nb}</td><td>${fmtD(o.t)}</td><td>${o.nu}</td></tr>`;}).join('');
+       return `<tr style="animation-delay:${i*35}ms"><td><span class="rk">${pos[i]}</span></td><td>${fotoEntidad(o)}<a href="${evHash('atleta/'+dest)}">${esc(o.n)}</a>${o.equipoNombre?`<small class="d">${esc(o.equipoNombre)}</small>`:''}<small class="d">${esc(o.d.join(' · '))}</small></td><td><b>${o.s}</b>${par.length>1?`<small class="d">${par.join(' + ')}</small>`:''}</td>${maxCat?'':`<td>${o.k}/${o.nb}</td>`}<td>${fmtD(o.t)}</td><td>${o.nu}</td></tr>`;}).join('');
     $('#t').innerHTML=pod+(rows.length?`<div class="tw"><table class="${an?'an':''}">${h}</table></div>`:'');an=0;
   };
   $('#qrr').onclick=()=>{const e=(DD&&DD.ev)||{};compartir(e.nombre||'Ranking',rankLink(EV));};
@@ -1237,7 +1247,7 @@ function juez(){
   const segSec=()=>Math.round(segMs()/10)/100;
   const marcaMax=()=>modo(S.p)==='maxtime'?(S.done&&S.tiempo!=null?S.tiempo:segSec()):Math.round(W()*100)/100;
   const rid=()=>S.p.id+'_'+S.a.id+(S.k?'_'+S.k:'');
-   const guarda=()=>{const max=esMax(S.p),marc=max?marcaMax():null;return db.collection('resultados').doc(rid()).set({evento:EV,pruebaId:S.p.id,atletaId:S.a.id,atletaIds:(S.a.atletaIds||miembrosEntidad(S.a).map(x=>x.id)),equipoKey:S.a.equipoKey||'',equipoNombre:S.a.equipoNombre||'',tamEquipo:tamEquipo(S.p),bloque:S.k,tipo:S.b.tipo,nombre:nombreAtletas(S.a),cat:S.a.cat||S.p.nombre||'',modo:modo(S.p),reps:Math.round(W()*100)/100,pts:max?marc:pts(),segundos:modo(S.p)==='maxtime'?marc:null,nulas:S.nulas,vueltas:S.vueltas,acum:S.acum,det:S.b.tipo==='amrap'?Math.floor(W()/T()+1e-9)+' vueltas + '+Math.round((W()/T()-Math.floor(W()/T()+1e-9))*100)+'%':'',ej:S.ej,rep:S.rep,acc:S.acc,fase:S.fase,hold:S.hold,base:S.base,t0:S.t0,done:S.done,completo:S.completo,tiempo:S.tiempo,splits:S.splits,rompe:S.rompe,juez:S.juez||'',juezUid:user.uid,juezFoto:(D.j.find(x=>x.id===user.uid)||{}).foto||user.photoURL||'',total:T(),upd:Date.now(),fin:S.fin||null}).catch(e=>toast('No se pudo guardar ('+e.code+'). Solo el juez que inició este conteo puede editarlo.','err'));};
+   const guarda=()=>{const max=esMax(S.p),marc=max?marcaMax():null;return db.collection('resultados').doc(rid()).set({evento:EV,pruebaId:S.p.id,atletaId:S.a.id,atletaIds:(S.a.atletaIds||miembrosEntidad(S.a).map(x=>x.id)),equipoKey:S.a.equipoKey||'',equipoNombre:S.a.equipoNombre||'',tamEquipo:tamEquipo(S.p),bloque:S.k,tipo:S.b.tipo,nombre:nombreAtletas(S.a),cat:S.a.cat||S.p.nombre||'',modo:modo(S.p),reps:Math.round(W()*100)/100,pts:max?marc:pts(),segundos:modo(S.p)==='maxtime'?marc:null,nulas:S.nulas,vueltas:S.vueltas,acum:S.acum,det:S.b.tipo==='amrap'?Math.floor(W()/T()+1e-9)+' vueltas + '+Math.round((W()/T()-Math.floor(W()/T()+1e-9))*100)+'%':'',ej:S.ej,rep:S.rep,acc:S.acc,fase:S.fase,hold:S.hold,base:S.base,t0:S.t0,done:S.done,completo:S.completo,tiempo:S.tiempo,splits:S.splits,rompe:S.rompe,juez:S.juez||'',juezUid:user.uid,juezFoto:(D.j.find(x=>x.id===user.uid)||{}).foto||user.photoURL||'',total:T(),upd:Date.now(),fin:S.fin||null,corriendo:!!S.t1}).catch(e=>toast('No se pudo guardar ('+e.code+'). Solo el juez que inició este conteo puede editarlo.','err'));};
   const snap=()=>({ej:S.ej,rep:S.rep,acc:S.acc,fase:S.fase,hold:S.hold,base:S.base,vueltas:S.vueltas,nulas:S.nulas,rompe:S.rompe,splits:S.splits.slice()});
    const fillA=()=>{const sa=$('#sa');if(!sa)return;const old=sa.value,p=D.p.find(x=>x.id===$('#sp').value);if(!p){sa.innerHTML='';return;}
      const all=entidadesDe(p);entidadesSel=new Map(all.map(a=>[a.id,a]));
@@ -1267,13 +1277,13 @@ function juez(){
     S={p,a,k,b:bl(p)[k],ej:0,rep:0,acc:0,fase:0,hold:0,base:0,vueltas:0,acum:0,last:Date.now(),aviso:0,nulas:0,rompe:0,t0:null,t1:null,done:false,completo:false,tiempo:null,splits:[],hist:[],juez:jn,juezUid:user.uid,fin:null};
     if(r)Object.assign(S,{ej:r.ej||0,rep:r.rep||0,acc:r.acc||0,fase:r.fase||0,hold:r.hold||0,base:r.base||0,vueltas:r.vueltas||0,acum:r.acum??(r.vueltas||0)*TT(S.b),nulas:r.nulas||0,rompe:r.rompe||0,t0:r.t0,done:r.done,completo:r.completo,tiempo:r.tiempo,splits:r.splits||[],juez:r.juez||jn,juezUid:r.juezUid||user.uid,fin:r.fin||null});
     if(r&&!r.done&&r.t0&&Date.now()-(r.upd||0)>10000){
-      const maxT=modo(p)==='maxtime',msg=maxT?'Este cronómetro quedó en curso ('+fmtMs(r.acc||0)+').\nAceptar = continuar desde ese tiempo.\nCancelar = empezar de cero.':modo(p)==='maxreps'?'Este conteo quedó en curso ('+fr(r.reps||0)+' repeticiones).\nAceptar = continuar donde quedó.\nCancelar = empezar de cero.':'Esta etapa quedó en curso ('+fr(r.reps||0)+' reps).\nAceptar = continuar donde quedó (no cuenta el tiempo que estuvo fuera).\nCancelar = empezar esta etapa de cero.';
+      const maxT=modo(p)==='maxtime',pausado=maxT&&r.corriendo===false,msg=maxT?(pausado?'Este cronómetro quedó en pausa ('+fmtMs(r.acc||0)+').\nAceptar = conservar ese tiempo.\nCancelar = empezar de cero.':'Este cronómetro quedó en curso ('+fmtMs(r.acc||0)+').\nAceptar = continuar desde ese tiempo.\nCancelar = empezar de cero.'):modo(p)==='maxreps'?'Este conteo quedó en curso ('+fr(r.reps||0)+' repeticiones).\nAceptar = continuar donde quedó.\nCancelar = empezar de cero.':'Esta etapa quedó en curso ('+fr(r.reps||0)+' reps).\nAceptar = continuar donde quedó (no cuenta el tiempo que estuvo fuera).\nCancelar = empezar esta etapa de cero.';
       if(await ask(msg,{title:'Conteo en curso',ok:'Continuar',cancel:'Empezar de cero'})){
-        if(maxT)S.t1=Date.now();
-        else S.t0+=Date.now()-r.upd;
+        if(!maxT)S.t0+=Date.now()-r.upd;
       }
       else Object.assign(S,{ej:0,rep:0,acc:0,fase:0,hold:0,base:0,vueltas:0,acum:0,nulas:0,rompe:0,t0:null,t1:null,done:false,completo:false,tiempo:null,splits:[],hist:[]});
     }
+    if(r&&!r.done&&S.t0&&modo(p)==='maxtime')S.t1=r.corriendo===false?null:Date.now();
     S.last=Date.now();
     pinta();if(S.t0&&!S.done)corre();
   };
@@ -1340,9 +1350,13 @@ function juez(){
     const t=S.fase?'Después del castigo: '+nx(R[S.ej]):S.ej+1<R.length?'Sigue: '+nx(R[S.ej+1]):S.b.tipo==='amrap'?'Sigue: vuelta '+(S.vueltas+2)+' · '+nx(R[0]):'Último ejercicio de la etapa';
     return `<div class="next">${t}</div>`;};
   const pinta=()=>{
-      let h=`<div class="jh">${avatar(S.a)}<div><b>${esc(nombreAtletas(S.a))}</b><div class="sub">${esc(S.p.nombre)}${S.a.equipoNombre?' · '+esc(S.a.equipoNombre):''}</div></div><span class="tag">Etapa ${S.k+1}/${nb()} · ${TN[S.b.tipo]}</span></div>`;
+      const max=esMax(S.p),maxT=modo(S.p)==='maxtime';
+      let h=`<div class="jh">${avatar(S.a)}<div><b>${esc(nombreAtletas(S.a))}</b><div class="sub">${esc(S.p.nombre)}${S.a.equipoNombre?' · '+esc(S.a.equipoNombre):''}</div></div><span class="tag">${max?modoNombre(S.p):'Etapa '+(S.k+1)+'/'+nb()+' · '+TN[S.b.tipo]}</span></div>`;
     if(S.done)h=resumen();
-     else if(!S.t0){const hcfg=S.p.herramientas||{};h+=`<ul class="rl">${S.b.rutina.map(e=>`<li><span>${esc(e.nombre)}${e.castigo?`<small>Castigo: ${esc(e.castigo.nombre)} ${e.castigo.reps||fmtS(e.castigo.seg)}</small>`:e.seg&&hcfg.penalizaIso?`<small>Si rompe: ${esc(hcfg.castigoIso.nombre)} ${hcfg.castigoIso.reps||fmtS(hcfg.castigoIso.seg)}</small>`:''}</span><b>${e.reps||fmtS(e.seg)}</b></li>`).join('')}</ul><p class="sub">${TN[S.b.tipo]}${S.b.cap?' · '+fmt(S.b.cap):''}${S.b.mueve?' · pasa de ejercicio si no repite en '+S.b.mueve+' s':''}${hcfg.isoMinSeg?' · isométrico válido desde '+hcfg.isoMinSeg+' s':''}${nulasRestan(S.p)?' · cada nula descuenta 1 punto':''}</p><button id="ini" class="tap go">Iniciar</button>`;}
+    else if(max&&!S.t0&&!S.acc&&!S.rep){const e=S.b.rutina[0]||{};h+=`<div class="tags"><span class="tag">${modoNombre(S.p)}</span></div><div class="maxintro"><h3>${esc(e.nombre||'Movimiento')}</h3><p class="sub">${maxT?'Sostén el mayor tiempo posible. El cronómetro se detiene cuando el atleta ya no puede continuar.':'Cada toque cuenta una repetición. El conteo termina cuando el atleta se detiene.'}</p></div><button id="ini" class="tap go">Iniciar</button>`;}
+    else if(max&&maxT){const e=S.b.rutina[0]||{},ms=segMs(),running=!!S.t1;h+=`<div class="tags"><span class="tag">Max Time</span>${running?'<span class="tag cap">Cronómetro activo</span>':'<span class="tag">En pausa</span>'}</div><div class="top"><div class="ex">${esc(e.nombre||'Movimiento')}</div><div class="tm" id="tm">${fmtMs(ms)}</div></div><button id="iso" class="tap iso${running?' run':''}"><span id="isot">${fmtMs(ms)}</span><small id="isol">${running?'Toca para pausar':(ms?'Toca para continuar':'Toca para iniciar')}</small></button><div class="row ctl"><button id="un" class="sec">${ic('undo')}Reiniciar</button><button id="te" class="sec">${ic('stop')}Guardar marca</button></div>`;}
+    else if(max){const e=S.b.rutina[0]||{};h+=`<div class="tags"><span class="tag">Max Reps</span><span class="tag">Sin límite</span></div><div class="top"><div class="ex">${esc(e.nombre||'Movimiento')}</div><div class="tm" id="tm"></div></div><button id="tap" class="tap">${S.rep}<small>repeticiones</small></button><div class="row ctl"><button id="un" class="sec">${ic('undo')}Deshacer</button><button id="te" class="sec">${ic('stop')}Guardar marca</button></div>`;}
+    else if(!S.t0){const hcfg=S.p.herramientas||{};h+=`<ul class="rl">${S.b.rutina.map(e=>`<li><span>${esc(e.nombre)}${e.castigo?`<small>Castigo: ${esc(e.castigo.nombre)} ${e.castigo.reps||fmtS(e.castigo.seg)}</small>`:e.seg&&hcfg.penalizaIso?`<small>Si rompe: ${esc(hcfg.castigoIso.nombre)} ${hcfg.castigoIso.reps||fmtS(hcfg.castigoIso.seg)}</small>`:''}</span><b>${e.reps||fmtS(e.seg)}</b></li>`).join('')}</ul><p class="sub">${TN[S.b.tipo]}${S.b.cap?' · '+fmt(S.b.cap):''}${S.b.mueve?' · pasa de ejercicio si no repite en '+S.b.mueve+' s':''}${hcfg.isoMinSeg?' · isométrico válido desde '+hcfg.isoMinSeg+' s':''}${nulasRestan(S.p)?' · cada nula descuenta 1 punto':''}</p><button id="ini" class="tap go">Iniciar</button>`;}
     else{
       const e=it(),prog=e.seg?Math.min(100,live()/(e.seg*10)):Math.min(100,S.rep/e.reps*100);
       h+=`<div class="tags">${S.b.tipo==='amrap'?`<span class="tag">Vuelta ${S.vueltas+1}</span>`:''}${S.fase?'<span class="tag cap">Castigo</span>':''}${S.aviso?'<span class="tag cap">Pasó por tiempo sin repetir</span>':''}</div>
@@ -1360,14 +1374,14 @@ function juez(){
     q('#otro',()=>{S=null;setup();});
     q('#sig',()=>load(S.p,S.a,S.k+1,S.juez));
     q('#imp',()=>print());
-    q('#ini',()=>{S.t0=S.last=Date.now();guarda();corre();pinta();});
+    q('#ini',()=>{S.t0=S.last=Date.now();if(modo(S.p)==='maxtime')S.t1=Date.now();guarda();corre();pinta();});
     pd('#tap',toque);
-    pd('#iso',()=>{if(S.t1)isoStop(false);else{S.t1=Date.now();vib(20);pinta();}});
+    pd('#iso',()=>{if(modo(S.p)==='maxtime'){if(S.t1){S.acc+=Date.now()-S.t1;S.t1=null;}else S.t1=Date.now();vib(20);guarda();pinta();return;}if(S.t1)isoStop(false);else{S.t1=Date.now();vib(20);pinta();}});
     pd('#nu',()=>{vib(60);beep(200,.12);S.hist.push(snap());S.nulas++;guarda();pinta();});
     q('#ro',()=>{S.hist.push(snap());S.rompe++;S.hold=S.rep;S.fase=1;S.rep=0;S.acc=0;guarda();pinta();});
     q('#sk',async()=>{if(!(await ask('¿Saltar este ejercicio con lo logrado?',{title:'Saltar ejercicio',ok:'Saltar'})))return;S.hist.push(snap());if(S.t1){S.acc+=Date.now()-S.t1;S.t1=null;}adv(cur());});
-    q('#un',()=>{if(S.t1)return;const x=S.hist.pop();if(x){Object.assign(S,x);guarda();pinta();}});
-    q('#te',async()=>{if(await ask('¿Terminar ahora?',{title:'Terminar etapa',ok:'Terminar',danger:true}))fin(false,el());});
+    q('#un',async()=>{if(modo(S.p)==='maxtime'){if(!(await ask('¿Reiniciar el cronómetro a cero?',{title:'Reiniciar Max Time',ok:'Reiniciar',danger:true})))return;S.acc=0;S.t1=null;S.t0=Date.now();S.hist=[];guarda();pinta();return;}if(S.t1)return;const x=S.hist.pop();if(x){Object.assign(S,x);guarda();pinta();}});
+    q('#te',async()=>{if(esMax(S.p)){const txt=modo(S.p)==='maxtime'?'¿Guardar '+fmtMs(segMs())+' como marca final?':'¿Guardar '+fr(W())+' repeticiones como marca final?';if(!(await ask(txt,{title:'Guardar marca',ok:'Guardar'})))return;return fin(true,modo(S.p)==='maxtime'?segSec():el());}if(await ask('¿Terminar ahora?',{title:'Terminar etapa',ok:'Terminar',danger:true}))fin(false,el());});
     tick();
   };
   D=datos(opts,true);
@@ -1378,7 +1392,7 @@ function atleta(id){
   datos(D=>{if(D.ev.pagado===false){$('#pf').innerHTML='<p class="sub">Competencia en preparación.</p>';return;}const a=D.a.find(x=>x.id===id);if(!a){$('#pf').innerHTML='<p class="sub">Cargando atleta…</p>';return;}
     const gs=D.p.map(p=>({p,rs:D.r.filter(r=>(r.atletaId===id||(r.atletaIds||[]).includes(id))&&r.pruebaId===p.id).sort((x,y)=>(x.bloque||0)-(y.bloque||0))})).filter(g=>g.rs.length);
     $('#pf').innerHTML=`<div class="hero">${av(a.foto,'lg')}<div><h2>${esc(a.nombre)}</h2><div class="tags">${[a.cat,a.equipoNombre?'Equipo '+a.equipoNombre:'',a.club,a.lugar,a.edad?a.edad+' años':''].filter(Boolean).map(x=>`<span class="tag lt">${esc(x)}</span>`).join('')}</div></div></div>${a.desc?`<p class="desc">${esc(a.desc)}</p>`:''}
-    <div class="psum"><table><tr><th>Categoría</th><th>Etapa</th><th>Resultado</th><th>Tiempo</th><th>Nulas</th></tr>${gs.map(g=>g.rs.map(r=>`<tr><td>${esc(g.p.nombre)}${r.equipoNombre?`<small>${esc(r.equipoNombre)} · ${esc(r.nombre||'')}</small>`:''}</td><td>${(r.bloque||0)+1} · ${TN[(bl(g.p)[r.bloque||0]||{}).tipo]||''}</td><td><b>${val(r,g.p)} ${uni(g.p)}</b></td><td>${fmtD(r.tiempo||0)}</td><td>${r.nulas||0}</td></tr>`).join('')).join('')}</table></div>
+    <div class="psum"><table><tr><th>Categoría</th><th>Etapa</th><th>Resultado</th><th>Tiempo</th><th>Nulas</th></tr>${gs.map(g=>g.rs.map(r=>`<tr><td>${esc(g.p.nombre)}${r.equipoNombre?`<small>${esc(r.equipoNombre)} · ${esc(r.nombre||'')}</small>`:''}</td><td>${esMax(g.p)?modoNombre(g.p):(r.bloque||0)+1+' · '+(TN[(bl(g.p)[r.bloque||0]||{}).tipo]||'')}</td><td><b>${val(r,g.p)} ${uni(g.p)}</b></td><td>${fmtD(r.tiempo||0)}</td><td>${r.nulas||0}</td></tr>`).join('')).join('')}</table></div>
     <h2>Desempeño</h2><button class="sec" id="pdf">${ic('download')}Descargar PDF</button><div class="cols">${gs.map(g=>`<h3 class="gt">${esc(g.p.nombre)} · ${Math.round(g.rs.reduce((s,r)=>s+val(r,g.p),0)*100)/100} ${uni(g.p)}</h3>${g.rs.map(r=>bloqueSum(r,g.p)).join('')}`).join('')||'<p class="sub">Aún no tiene resultados.</p>'}</div>`;$('#pdf').onclick=()=>print();heroBg($('#pf .hero'),a.foto);});
 }
 const reautenticaBorrado=async password=>{
@@ -1442,20 +1456,11 @@ function confirmarBorradoCuenta(){
 }
 function perfil(){
   setT('Mi perfil');
-  const orgList=ORGS.map(o=>{const admin=isOrgAdmin(o),n=MIS.filter(e=>e.organizacionId===o.id).length;return `<li class="hubitem"><a href="#/o/${o.id}"><span class="hubtitle"><b>${esc(o.nombre)}</b><small>${esc([o.deporte,o.ubicacion||'Sin sede'].filter(Boolean).join(' · '))} · ${admin?'Administrador':'Miembro'} · ${n} competencia(s)</small></span>${ic('chev')}</a></li>`;}).join('')||`<li class="plain">${empty('building','Aún no tienes organizaciones','Crea una o solicita unirte a una existente.',`<a class="btnlink sec" href="#/organizaciones">${ic('building')}Ver organizaciones</a>`)}</li>`;
-  const card=e=>{
-    const admin=isEventAdmin(e),org=ORGS.find(o=>o.id===e.organizacionId),h='#/e/'+e.id;
-    const acts=[`<a class="hublink" href="${h}/ranking">Ranking</a>`,`<a class="hublink" href="${h}/atletas">Atletas</a>`];
-    if(e.pagado!==false)acts.push(`<a class="hublink" href="${h}/juez">Juzgar</a>`);
-    if(admin){if(e.pagado===false)acts.push(`<a class="hublink" href="${h}/pago">Activar y pagar</a>`);else acts.push(`<a class="hublink" href="${h}/admin">Panel</a>`,`<a class="hublink" href="${h}/admin?sec=sp">Categorías</a>`,`<a class="hublink" href="${h}/admin?sec=sr">Resultados</a>`,`<a class="hublink" href="${h}/admin?sec=sj">Jueces</a>`);}
-    return `<li class="hubitem"><div class="hubtop"><a class="hubtitle" href="${h}/${admin?(e.pagado===false?'pago':'admin'):'juez'}"><b>${esc(e.nombre)}</b><small>${org?esc(org.nombre)+' · ':''}${admin?'Administrador':'Juez'} · ${e.pagado===false?'Pendiente de pago':e.juezLink?'En vivo':'Publicado'}</small></a>${ic('chev')}</div><div class="hublinks">${acts.join('')}</div></li>`;
-  };
-  const adminEvents=MIS.filter(isEventAdmin),judgeEvents=MIS.filter(e=>!isEventAdmin(e));
-  const group=(title,desc,events)=>events.length?`<section class="hubgroup"><h3>${esc(title)}</h3><p class="sub">${esc(desc)}</p><ul>${events.map(card).join('')}</ul></section>`:'';
   app.innerHTML=nav()+`<div class="wrap">
-    ${verifyBanner()}<h2>Mi perfil</h2><section class="profilebox"><h3>Cuenta y perfil de juez</h3><label class="lab" for="pn">Nombre</label><input id="pn" placeholder="Tu nombre" value="${esc(user.displayName||'')}">${fpHTML()}<button id="gp">Guardar perfil</button><p class="sub">Cuenta: ${esc(maskMail(mail()))}</p></section>
-    <details class="ad hubsec"><summary><h2>Mis organizaciones <span class="tag">${ORGS.length}</span></h2></summary><div class="ab"><ul>${orgList}</ul><a class="btnlink sec" href="#/organizaciones">Ver organizaciones y solicitudes</a></div></details>
-    <details class="ad hubsec" open><summary><h2>Mis competencias <span class="tag">${MIS.length}</span></h2></summary><div class="ab">${group('Competencias que administro','Accesos de administración de tus organizaciones y competencias.',adminEvents)}${group('Competencias donde jueceo','Atletas, jueceo y ranking de las competencias que tienes asignadas.',judgeEvents)||(!MIS.length?empty('calendar','Aún no tienes competencias','Cuando te asignen una competencia aparecerá aquí.',`<a class="btnlink sec" href="#/organizaciones">${ic('building')}Ver organizaciones</a>`):'')}</div></details>
+    ${verifyBanner()}<h2>Mi perfil</h2>
+    <p class="sub">Tu cuenta y tu foto de juez. Las competencias y organizaciones están en sus propias secciones del menú.</p>
+    <section class="profilebox"><h3>Cuenta y perfil de juez</h3><label class="lab" for="pn">Nombre</label><input id="pn" placeholder="Tu nombre" value="${esc(user.displayName||'')}">${fpHTML()}<button id="gp">Guardar perfil</button><p class="sub">Cuenta: ${esc(maskMail(mail()))} · ${isVerified()?'Verificada':'Sin verificar'}</p></section>
+    <div class="row"><a class="btnlink sec" href="#/eventos">${ic('trophy')}Mis competencias</a><a class="btnlink sec" href="#/organizaciones">${ic('building')}Mis organizaciones</a></div>
     <section class="dangerzone"><h3>Zona de cuenta</h3><p class="sub">Eliminar la cuenta retira tus accesos. Los resultados históricos se conservan anonimizados para proteger los rankings.</p><button id="del-account" class="btn-danger">Eliminar mi cuenta</button></section>
   </div>`;
   let ini=0;

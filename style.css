@@ -543,6 +543,10 @@ body.menu-open{overflow:hidden}
 .dnav{flex:1;padding:6px 0 14px}
 .dgroup{padding:10px 0 4px}
 .dgroup h3{margin:0;padding:0 16px 4px;font:700 10px/1.2 'Barlow',system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#6f6a61}
+.dgroup.devctx{padding-bottom:8px;border-bottom:1px solid #c9c3b8;margin-bottom:4px}
+.dgroup.devctx h3{padding-bottom:8px}
+.dgroup.devctx h3 small{display:block;margin-bottom:3px;font:700 10px/1.2 'Barlow',system-ui,sans-serif;letter-spacing:.16em;color:#6f6a61}
+.dgroup.devctx h3 span{display:block;font:700 clamp(17px,4.5vw,20px)/1.2 'Barlow Condensed','Barlow',system-ui,sans-serif;letter-spacing:.03em;text-transform:none;color:#141414;overflow-wrap:anywhere}
 .dgroup a{display:flex;align-items:center;gap:12px;padding:11px 16px;color:#141414;font-size:14px;font-weight:600;text-decoration:none;border-left:4px solid transparent}
 .dgroup a .ic{width:20px;height:20px;flex:none;color:#5f5a52}
 .dgroup a.on{border-left-color:#111;background:#e2ded6}
@@ -577,6 +581,20 @@ body.menu-open{overflow:hidden}
 .avatar-stack .avph.lg{width:42px;height:42px;font-size:15px}
 .avatar-stack b{display:grid;place-items:center;width:25px;height:25px;margin-left:-8px;background:#111;color:#fff;border:2px solid var(--card);border-radius:50%;font-size:9px;z-index:5}
 .judge-picker{max-width:620px;margin:18px auto;padding:18px;background:var(--card);border:1px solid var(--line);box-shadow:5px 5px 0 rgba(17,17,17,.12)}
+.picklist{display:grid;gap:8px;margin:10px 0 4px}
+button.pickitem{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;margin:0;padding:10px 12px;text-align:left;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:none}
+button.pickitem:active{transform:none;background:#f1eee7}
+button.pickitem.on{border-color:var(--wine);background:#f1eee7}
+.pickic{display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:50%;background:#e2ded6;color:var(--wine)}
+.pickic .ic{width:20px;height:20px}
+.pickitem>.av,.pickitem>.avatar-stack{flex:none}
+.picktx{flex:1;min-width:0}
+.picktx b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.picktx small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pickgo,.pickok{display:grid;place-items:center;flex:none;color:var(--mut)}
+.pickok{color:var(--wine)}
+.picklist .empty{margin:2px 0}
+.picklist .desc{margin:0 0 4px}
 
 /* v25: encaje proporcional en teléfono y escritorio */
 /* Evita que textos largos, correos o nombres de equipos empujen el ancho. */
